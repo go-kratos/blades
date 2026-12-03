@@ -72,31 +72,38 @@ func (a *sequentialAgent) run(ctx context.Context, input <-chan event.Input, out
 
 		// Intermediate agent: bridge output to next input
 		if a.cfg.Bridge != nil {
-			nextIn, err := a.cfg.Bridge.NextInput(ctx, subOut)
-			if err != nil {
-				output <- event.Error{Err: err}
-				return
-			}
-			currentInput = nextIn
+			currentInput, err = a.cfg.Bridge.NextInput(ctx, subOut)
 		} else {
-			currentInput = defaultBridge(subOut)
+			currentInput, err = defaultBridge(subOut)
+		}
+		if err != nil {
+			output <- event.Error{Err: err}
+			return
 		}
 	}
 }
 
-func defaultBridge(from <-chan event.Output) <-chan event.Input {
-	ch := make(chan event.Input, 1)
-	go func() {
-		defer close(ch)
-		var lastTurn event.TurnEnd
-		for o := range from {
-			if te, ok := o.(event.TurnEnd); ok {
-				lastTurn = te
+func defaultBridge(from <-chan event.Output) (<-chan event.Input, error) {
+	var lastTurn event.TurnEnd
+	var err error
+	// Drain the sub-agent's stream even if it reports an error.
+	for item := range from {
+		switch value := item.(type) {
+		case event.TurnEnd:
+			lastTurn = value
+		case event.Error:
+			if err == nil {
+				err = value.Err
 			}
 		}
-		if len(lastTurn.Parts) > 0 {
-			ch <- event.Prompt{Parts: lastTurn.Parts}
-		}
-	}()
-	return ch
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(lastTurn.Parts) > 0 {
+		return promptInput(lastTurn.Parts), nil
+	}
+	input := make(chan event.Input)
+	close(input)
+	return input, nil
 }
