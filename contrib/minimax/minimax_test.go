@@ -33,6 +33,11 @@ func TestEndpointsCoverBothRegions(t *testing.T) {
 func TestModelMetadata(t *testing.T) {
 	t.Parallel()
 
+	m4 := Models[ModelM4]
+	if ModelM4 != "MiniMax-M4" || m4.ContextWindow != 1000000 || len(m4.Thinking) != 1 || m4.Thinking[0] != ThinkingAdaptive {
+		t.Fatalf("unexpected M4 model profile: %+v", m4)
+	}
+
 	m3, ok := Models[ModelM3]
 	if !ok {
 		t.Fatalf("model %q missing from Models", ModelM3)

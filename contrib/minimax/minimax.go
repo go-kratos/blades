@@ -26,7 +26,9 @@ const (
 
 // Model identifiers exposed by this package.
 const (
-	// ModelM3 is the flagship model with a one-million token context window and
+	// ModelM4 is the adaptive-thinking multimodal model.
+	ModelM4 = "MiniMax-M4"
+	// ModelM3 is the model with a one-million token context window and
 	// text, image and video input.
 	ModelM3 = "MiniMax-M3"
 	// ModelM27 is the lighter always-on reasoning model.
@@ -90,6 +92,12 @@ type ModelInfo struct {
 
 // Models describes the text models exposed by this package.
 var Models = map[string]ModelInfo{
+	ModelM4: {
+		ContextWindow:   1000000,
+		Pricing:         Pricing{Input: 0.8, Output: 3.1, CacheRead: 0.05},
+		InputModalities: []string{"text", "image", "video"},
+		Thinking:        []string{ThinkingAdaptive},
+	},
 	ModelM3: {
 		ContextWindow:   1000000,
 		Pricing:         Pricing{Input: 0.6, Output: 2.4, CacheRead: 0.12, CacheWrite: nil},
