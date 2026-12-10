@@ -1,6 +1,15 @@
 package minimax
 
-import "testing"
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/go-kratos/blades/content"
+	"github.com/go-kratos/blades/model"
+)
 
 func TestEndpointsCoverBothRegions(t *testing.T) {
 	t.Parallel()
@@ -130,4 +139,75 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestM4Transports(t *testing.T) {
+	const messagesStream = `event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pong"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+`
+	const messagesResponse = `{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"internal","signature":"test"},{"type":"text","text":"pong"}]}`
+	const chatStream = `data: {"id":"chat","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"pong"}}]}
+
+data: [DONE]
+
+`
+	for _, tc := range []struct {
+		name, base, path, response, stream string
+		newProvider                        func(string, Config) model.Provider
+		configuredMax, wantMax             int64
+	}{
+		{"chat", "/v1", "/v1/chat/completions", `{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`, chatStream, NewModel, 0, 0},
+		{"messages", "/anthropic", "/anthropic/v1/messages", messagesResponse, messagesStream, NewAnthropicModel, 0, 4096},
+		{"messages-explicit-budget", "/anthropic", "/anthropic/v1/messages", messagesResponse, messagesStream, NewAnthropicModel, 8192, 8192},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Model     string `json:"model"`
+					MaxTokens int64  `json:"max_tokens"`
+					Stream    bool   `json:"stream"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != ModelM4 || request.MaxTokens != tc.wantMax || r.URL.Path != tc.path {
+					t.Errorf("request path=%q model=%q max_tokens=%d decode=%v", r.URL.Path, request.Model, request.MaxTokens, err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				if request.Stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, tc.stream)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, tc.response)
+			}))
+			defer server.Close()
+			provider := tc.newProvider(ModelM4, Config{BaseURL: server.URL + tc.base, APIKey: "fixture", MaxOutputTokens: tc.configuredMax})
+			req := &model.Request{Messages: []*model.Message{{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "ping"}}}}}
+			t.Run("generate", func(t *testing.T) {
+				got, err := provider.Generate(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if text := content.TextFromParts(got.Message.Parts); text != "pong" {
+					t.Fatalf("answer = %q", text)
+				}
+			})
+			t.Run("stream", func(t *testing.T) {
+				got, err := model.Collect(provider.Stream(t.Context(), req))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if text := content.TextFromParts(got.Message.Parts); text != "pong" {
+					t.Fatalf("answer = %q", text)
+				}
+			})
+		})
+	}
 }

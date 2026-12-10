@@ -1,7 +1,7 @@
 # MiniMax Provider
 
 This package offers helpers that adapt MiniMax models to the generic
-`blades.ModelProvider` interface.
+`model.Provider` interface.
 
 MiniMax serves two API surfaces from two regions:
 
@@ -21,14 +21,15 @@ The `Models` table records the context window, token pricing, cache pricing,
 input modalities and thinking modes for each supported model.
 
 ```go
-provider := minimax.NewModel(minimax.ModelM3, minimax.Config{
+provider := minimax.NewModel(minimax.ModelM4, minimax.Config{
     Region: minimax.RegionGlobal,
     APIKey: os.Getenv("MINIMAX_API_KEY"),
 })
-req := &blades.ModelRequest{
-    Messages: []*blades.Message{
-        blades.UserMessage("Summarize the plot of Hamlet in two sentences."),
-    },
+req := &model.Request{
+    Messages: []*model.Message{{
+        Role: model.RoleUser,
+        Parts: []content.Part{content.Text{Text: "Summarize the plot of Hamlet in two sentences."}},
+    }},
 }
 res, err := provider.Generate(ctx, req)
 ```

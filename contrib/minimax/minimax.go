@@ -1,5 +1,5 @@
 // Package minimax provides first-class helpers that adapt MiniMax models to
-// the generic blades.ModelProvider interface.
+// the generic model.Provider interface.
 //
 // MiniMax exposes both an OpenAI-compatible chat completion endpoint and an
 // Anthropic-compatible messages endpoint, served from two regions. NewModel
@@ -9,9 +9,9 @@
 package minimax
 
 import (
-	"github.com/go-kratos/blades"
 	"github.com/go-kratos/blades/contrib/anthropic"
 	"github.com/go-kratos/blades/contrib/openai"
+	"github.com/go-kratos/blades/model"
 )
 
 // Region identifies a MiniMax service region.
@@ -125,7 +125,7 @@ type Config struct {
 	APIKey string
 	// BaseURL overrides the region base URL when non-empty.
 	BaseURL string
-	// MaxOutputTokens caps the number of generated tokens when greater than 0.
+	// MaxOutputTokens caps generation. Messages requests default to 4096 when unset.
 	MaxOutputTokens int64
 	// Temperature is the sampling temperature applied when greater than 0.
 	Temperature float64
@@ -160,26 +160,30 @@ func (c Config) anthropicBaseURL() string {
 }
 
 // NewModel builds a MiniMax provider on the OpenAI-compatible chat endpoint.
-func NewModel(model string, config Config) blades.ModelProvider {
-	return openai.NewModel(model, openai.Config{
-		BaseURL:         config.openAIBaseURL(),
-		APIKey:          config.APIKey,
-		MaxOutputTokens: config.MaxOutputTokens,
-		Temperature:     config.Temperature,
-		TopP:            config.TopP,
-		StopSequences:   config.StopSequences,
+func NewModel(name string, config Config) model.Provider {
+	return openai.NewChat(name, func(c *openai.ChatConfig) {
+		c.BaseURL = config.openAIBaseURL()
+		c.APIKey = config.APIKey
+		c.MaxOutputTokens = config.MaxOutputTokens
+		c.Temperature = config.Temperature
+		c.TopP = config.TopP
+		c.StopSequences = config.StopSequences
 	})
 }
 
 // NewAnthropicModel builds a MiniMax provider on the Anthropic-compatible
 // messages endpoint.
-func NewAnthropicModel(model string, config Config) blades.ModelProvider {
-	return anthropic.NewModel(model, anthropic.Config{
-		BaseURL:         config.anthropicBaseURL(),
-		APIKey:          config.APIKey,
-		MaxOutputTokens: config.MaxOutputTokens,
-		Temperature:     config.Temperature,
-		TopP:            config.TopP,
-		StopSequences:   config.StopSequences,
+func NewAnthropicModel(name string, config Config) model.Provider {
+	return anthropic.NewModel(name, func(c *anthropic.Config) {
+		c.BaseURL = config.anthropicBaseURL()
+		c.APIKey = config.APIKey
+		c.MaxOutputTokens = config.MaxOutputTokens
+		if c.MaxOutputTokens <= 0 {
+			// The Messages API requires a positive output token budget.
+			c.MaxOutputTokens = 4096
+		}
+		c.Temperature = config.Temperature
+		c.TopP = config.TopP
+		c.StopSequences = config.StopSequences
 	})
 }
