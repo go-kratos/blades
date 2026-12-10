@@ -5,83 +5,38 @@
     <a href="https://github.com/go-kratos/blades/blob/main/LICENSE"><img src="https://img.shields.io/github/license/go-kratos/blades" alt="License"></a>
 </p>
 
-## Blades
-Blades 是一个 Go 语言的多模态 AI Agent 框架，支持自定义模型、工具、记忆体、中间件等，适用于多轮对话、链式推理和结构化输出等。
-> 名字来源于：《战神》游戏以希腊神话为背景，讲述奎托斯（Kratos）由凡人成为战神并展开弑神屠杀的冒险经历，Blades 是奎托斯的标志性武器。
+# Blades
 
-## 架构设计
-Blades 结合 Go 语言的特性，提供了灵活且高效的 AI Agent 解决方案。其核心在于通过统一的接口和可插拔的组件，实现高度的解耦和可扩展性。整体架构如下：
-![architecture](./docs/images/architecture.png)
+[English](./README.md)
 
-- Go Idiomatic：完全依照 Go 的思维方式构建，代码风格、使用体验都让 Go 开发者感到亲切。
-- 使用简单：通过简洁的代码生命，定义 AI Agent，实现需求快速交付，让复杂的逻辑变得清晰、易于管理和维护。
-- 中间件生态：借鉴 Kratos 的中间件设计理念，无论是 Observability、Guardrails，都可以方便的集成到 AI Agent。
-- 高度可扩展：通过统一的接口和可插拔的组件，实现高度的解耦和可扩展性，方便集成不同的 LLM 模型和外部工具。
+Blades 是一个 Go 语言的事件驱动多模态 Agent 框架。它提供小而稳定的公开 Agent 接口、与模型厂商解耦的模型协议、工具执行、会话历史、Prompt 构建、上下文压缩、策略校验、生命周期 Hook，以及多 Agent Flow 编排。
 
-## 核心概念
-Blades 框架通过一系列精心设计的核心组件，实现了其强大的功能和灵活性。这些组件协同工作，共同构建了 Agent 的智能行为：
+Blades 适合把 LLM Agent 当作普通 Go 组件嵌入应用：输入输出显式、运行时可取消、Provider 适配停留在边界层，核心协议保持轻量，扩展点也各自收敛在独立包里。
 
-* Agent (智能体)：执行任务的核心单元，可以调用模型和工具。
-* Prompt (提示词)：用于与 LLM 交互的模板化文本，支持动态变量替换和复杂的上下文构建。
-* Chain (链)：将多个 Agent 或其他 Chain 串联起来，形成复杂的工作流。
-* ModelProvider (模型)：可插拔的 LLM 接口，您可以轻松切换和集成不同的语言模型服务（如 OpenAI 等）。
-* Tool (工具)：Agent 可以使用的外部能力，例如调用 API、查询数据库、访问文件系统等。
-* Memory (记忆)：为 Agent 提供短期或长期的记忆能力，实现具备上下文的连续对话。
-* Middleware (中间件)：类似于 Web 框架中的中间件，可以实现对 Agent 的横切面控制。
+## 为什么选择 Blades
 
-### Agent 
-`Agent` 是 Blades 框架中最核心的接口，它定义了所有可执行组件的基本行为。其设计旨在提供一个统一的执行范式，通过 `Run` 方法，实现了框架内各种功能模块的**解耦、标准化和高度可组合性**。`Agent`、`Chain`、`ModelProvider` 等组件都实现了此接口，从而统一了它们的执行逻辑，使得不同组件能够像乐高积木一样灵活组合，构建复杂的 AI Agent。
+- **事件优先的运行时**：应用通过 `event.Input` 和 `event.Output` 与 Agent 交互，覆盖流式文本、工具生命周期、call-local assistant 结束、turn 结束、错误和 `Done` 等事件。
+- **Provider 无关的核心**：OpenAI、Anthropic、Gemini、MCP 和可观测集成都放在 `contrib/`，根模块不依赖任何模型厂商 SDK。
+- **统一多模态协议**：`content.Part` 是 Event、模型消息和工具结果共享、可扩展的内容接口。
+- **内置工具循环**：工具由 `tools.ToolSpec` 描述、由 `tools.Tool` 执行，可经过 policy 校验、hook 观测，并写回 session 历史。
+- **可组合的 Agent**：使用 `flow/` 做顺序、并行、循环、路由和 deep flow 编排，也可以用 `blades.NewAgentTool` 把任意 Agent 包装成工具。
 
-```go
-// Agent represents an autonomous agent that can process invocations and produce a sequence of messages.
-type Agent interface {
-    Name() string
-    Description() string
-    Run(context.Context, *Invocation) Generator[*Message, error]
-}
+## 安装
+
+```sh
+go get github.com/go-kratos/blades
+go get github.com/go-kratos/blades/contrib/openai
 ```
 
-### ModelProvider
-`ModelProvider` 是 `Blades` 框架与底层大语言模型（LLM）进行交互的核心抽象层。其设计目标在于通过统一的接口实现**解耦和扩展性**，使得框架核心逻辑与特定模型（如 OpenAI, DeepSeek, Gemini 等）的实现细节分离。它扮演着适配器角色，负责将框架内部的标准化请求转换为模型原生 API 所需的格式，并将模型响应转换回框架标准格式，从而支持开发者轻松切换和集成不同的 LLM。
+每个 Provider 集成都是独立 Go module。按应用实际需要安装对应 contrib 模块：
 
-```go
-type ModelProvider interface {
-    // Generate 执行一个完整的生成请求，并一次性返回结果。适用于不需要实时反馈的场景。
-    Generate(context.Context, *ModelRequest, ...ModelOption) (*ModelResponse, error)
-    // NewStreaming 发起一个流式请求。该方法会立即返回一个 Generator 对象，调用者可以通过这个对象逐步接收模型生成的内容，适用于构建实时的、打字机效果的对话应用。
-    NewStreaming(context.Context, *ModelRequest, ...ModelOption) (Generator[*ModelResponse])
-}
-```
-![ModelProvider](./docs/images/model.png)
-
-### Agent
-`Agent` 是 `Blades` 框架中的核心协调者，作为最高层的 `Agent`，它整合并编排 `ModelProvider`、`Tool`、`Memory` 和 `Middleware` 等组件，以理解用户意图并执行复杂的任务。其设计允许通过灵活的 `Option` 函数进行配置，从而驱动智能应用的行为和能力，实现任务编排、上下文管理和指令遵循等核心职责。
-
-### Flow
-`flow` 用于构建复杂的工作流和多步推理。其设计理念是将多个 `Agent` 做编排，实现数据和控制流的传递，其中一个 `Agent` 的输出可以作为下一个 `Agent` 的输入。该机制使得开发者能够灵活地组合组件，构建高度定制化的 AI 工作流，实现多步推理和复杂数据处理，是实现 Agent 复杂决策流程的关键。
-
-### Tool
-`Tool` 是扩展 AI Agent 能力的关键组件，代表 Agent 可调用的外部功能或服务。其设计旨在赋予 Agent 与真实世界交互的能力，执行特定动作或获取外部信息。通过清晰的 `InputSchema`，它指导 LLM 生成正确的调用参数，并通过内部的 `Handle` 函数执行实际逻辑，从而将各种外部 API、数据库查询等封装成 Agent 可理解和可调用的形式。
-
-### Memory
-`Memory` 组件赋予 AI Agent 记忆能力，提供通用接口存储和检索对话消息，确保 Agent 在多轮对话中保持上下文和连贯性。其设计支持按会话 ID 管理消息，并可配置消息数量限制，以平衡记忆的广度与系统资源的消耗。框架提供 `InMemory` 实现，同时也鼓励开发者扩展至持久化存储或更复杂的记忆策略。
-
-```go
-type Memory interface {
-    AddMemory(context.Context, *Memory) error
-    SaveSession(context.Context, blades.Session) error
-    SearchMemory(context.Context, string) ([]*Memory, error)	
-}
+```sh
+go get github.com/go-kratos/blades/contrib/anthropic
+go get github.com/go-kratos/blades/contrib/gemini
+go get github.com/go-kratos/blades/contrib/mcp
 ```
 
-### Middleware
-`Middleware` 是实现横切关注点（如日志、监控、认证、限流）的强大机制。其设计允许在 `Runner` 的执行流程中注入额外行为，而无需修改 `Runner` 核心逻辑。它以“洋葱模型”的函数链形式工作，提供高度灵活的流程控制和功能增强，从而实现非核心业务逻辑与核心功能的解耦。
-
-## 💡 快速开始
-
-### 使用示例 (聊天 Agent)
-
-以下是一个简单的聊天 Agent 示例，展示了如何使用 OpenAI `ModelProvider` 构建一个基本的对话应用：
+## 快速开始
 
 ```go
 package main
@@ -93,79 +48,184 @@ import (
 
     "github.com/go-kratos/blades"
     "github.com/go-kratos/blades/contrib/openai"
+    "github.com/go-kratos/blades/event"
 )
 
 func main() {
-    // Configure OpenAI API key and base URL using environment variables:
-    model := openai.NewModel("gpt-5", openai.Config{
-        APIKey: os.Getenv("OPENAI_API_KEY"),
-    })
-    agent := blades.NewAgent(
-        "Blades Agent",
-        blades.WithModel(model),
-        blades.WithInstruction("You are a helpful assistant that provides detailed and accurate information."),
+    provider := openai.NewChat("gpt-5",
+        openai.WithAPIKey(os.Getenv("OPENAI_API_KEY")),
     )
-    // Create a Prompt with user message
-    input := blades.UserMessage("What is the capital of France?")
-    // Run the Agent with the Prompt
-    runner := blades.NewRunner(agent)
-    output, err := runner.Run(context.Background(), input)
+
+    agent, err := blades.NewAgent(
+        "assistant",
+        blades.WithModel(provider),
+        blades.WithInstruction("You are a concise, accurate assistant."),
+    )
     if err != nil {
         log.Fatal(err)
     }
-    // Print the agent's response
-    log.Println(output.Text())
+
+    result, err := blades.NewRunner(agent).Run(
+        context.Background(),
+        event.NewPrompt("What is the capital of France?"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    log.Println(result.Text())
 }
 ```
 
-### Skills
+## Agent 接口
 
-`Agent` 支持通过 `WithSkills(...)` 注入 Skills，支持从目录或 `embed.FS` 加载。
-Skill 的包结构与元数据规范请参考 [Agent Skill specification](https://agentskills.io/specification)。
+所有运行时都实现同一个小接口：
 
 ```go
-package main
-
-import (
-    "embed"
-
-    "github.com/go-kratos/blades"
-    "github.com/go-kratos/blades/skills"
-)
-
-//go:embed example-skill/*
-var skillFS embed.FS
-
-func createAgent(model blades.ModelProvider) (blades.Agent, error) {
-    // Directory-based loading:
-    skillsFromDir, err := skills.NewFromDir("./skills")
-    if err != nil {
-        return nil, err
-    }
-    // Embedded loading:
-    skillsFromEmbed, err := skills.NewFromEmbed(skillFS)
-    if err != nil {
-        return nil, err
-    }
-    allSkills := append(skillsFromDir, skillsFromEmbed...)
-    return blades.NewAgent(
-        "SkillsAgent",
-        blades.WithModel(model),
-        blades.WithSkills(allSkills...),
-    )
+type Agent interface {
+    Name() string
+    Description() string
+    Run(context.Context, <-chan event.Input) (<-chan event.Output, error)
 }
 ```
 
-更多示例用法，请参考 [examples](./examples) 目录。
+`blades.NewAgent(name, opts...)` 会构建默认的 LLM Agent。如果需要完全自定义运行时，直接实现 `Agent` 即可继续被 `Runner`、`flow/` 或 `blades.NewAgentTool` 使用。
 
-## 🤝 贡献与社区
-项目当前处于初期阶段，我们正在持续快速地迭代中。我们诚挚地邀请所有 Go 开发者和 AI 爱好者访问我们的 GitHub 仓库，亲自体验 Blades 带来的开发乐趣。
+部分模型返回的完整 assistant message 只包含 `content.Thinking`。可通过 `blades.WithThinkingAsText(true)` 将这类内容在 `event.AssistantMessageEnd` 中暴露为 `content.Text`。混合内容消息不会被转换，streaming delta、turn result 和 session history 仍保留原始 thinking part。
 
-欢迎为项目点亮一个 ⭐️ Star，探索 `examples` 目录下的更多用法，或者直接上手构建您的第一个 Go LLM 应用！
+## 运行时模块
 
-我们期待您的任何反馈、建议和贡献，共同促进 Go AI 生态的繁荣。
+| 包 | 职责 |
+| --- | --- |
+| `content/` | 共享的多模态 `Part` union，覆盖 text、blob、thinking、tool use 和 tool result。 |
+| `event/` | 面向用户和应用层的输入输出事件，覆盖 prompt、steer、abort、streaming、tool、assistant response end、turn end、error 和 done。 |
+| `model/` | 面向 Provider 的 request、message、chunk、response、usage、option 和 `model.Provider` 接口。 |
+| `tools/` | 工具 spec、执行接口、resolver/filter 辅助能力和 tool context。 |
+| `session/` | append-only 模型消息历史和 context helper。 |
+| `prompt/` | system prompt builder 和有序 section。 |
+| `compact/` | 上下文压缩策略和模型驱动的 summary。 |
+| `policy/` | 工具调用决策，例如 allow、deny、ask、modify。 |
+| `hook/` | turn、model call、tool call 周围的生命周期回调。 |
+| `flow/` | 顺序、并行、循环、路由和 deep flow 等 Agent 组合原语。 |
+| `contrib/` | OpenAI、Anthropic、Gemini、MCP、OpenTelemetry 等 Provider 和集成模块。 |
 
+## Provider
 
-## 📄 许可证
+Provider 实现 `model.Provider`：
 
-Blades 采用 MIT 许可证。详情请参阅 [LICENSE](LICENSE) 文件。
+```go
+type Provider interface {
+    Name() string
+    Generate(context.Context, *model.Request) (*model.Response, error)
+    Stream(context.Context, *model.Request) iter.Seq2[*model.Chunk, error]
+}
+```
+
+Provider 相关配置留在对应 contrib 模块里：
+
+```go
+provider := openai.NewChat("gpt-5",
+    openai.WithAPIKey(os.Getenv("OPENAI_API_KEY")),
+    openai.WithParallelToolCalls(true),
+)
+```
+
+工具并发由模型输出驱动。如果 Provider 在同一个 assistant message 中返回多个 `content.ToolUse`，Agent loop 会并发执行这一批 tool wave。若希望模型每轮最多返回一个工具调用，可在 Provider 上配置，例如 `openai.WithParallelToolCalls(false)` 或 `anthropic.WithParallelToolCalls(false)`。
+
+每个 turn 精确对应一次 primary `Provider.Stream` 调用及其可选 tool wave。每个完整响应都强制输出携带标准化 call-local usage 的 `event.AssistantMessageEnd`。`AssistantMessageEnd.Usage` 与 `TurnEnd.Usage` 直接使用 `model.Usage`，包括 provider 特有的 `Raw`。有工具时顺序固定为全部 `ToolEnd` → `AssistantMessageEnd` → `TurnEnd`；无工具时为 `AssistantMessageEnd` → `TurnEnd`。
+
+## 工具与 Agent
+
+工具暴露 schema 和 handler：
+
+```go
+type Tool interface {
+    Spec() tools.ToolSpec
+    Handle(context.Context, json.RawMessage) (*tools.Result, error)
+}
+```
+
+使用 `blades.WithTools(...)` 为 Agent 绑定静态工具，使用 `blades.WithToolsResolver(...)` 动态解析工具，使用 `blades.WithPolicy(...)` 给工具调用加策略约束。任意 Agent 也可以被包装成工具：
+
+```go
+researcher, _ := blades.NewAgent("researcher", blades.WithModel(provider))
+writer, _ := blades.NewAgent(
+    "writer",
+    blades.WithModel(provider),
+    blades.WithTools(blades.NewAgentTool(researcher)),
+)
+_ = writer
+```
+
+## Skills
+
+Skills 用来把特定任务才需要的规则从常驻系统提示词中拆出去。Agent 启动时只看到精简目录，真正需要时再通过 `load_skill` 和 `load_skill_resource` 加载完整规则与资源。
+
+```go
+skillList, err := skills.NewFromDir("./skills")
+if err != nil {
+    return err
+}
+agent, err := blades.NewAgent(
+    "assistant",
+    blades.WithModel(provider),
+    blades.WithSkills(skillList...),
+)
+```
+
+每个 Skill 遵循 `SKILL.md` 目录格式，并可包含 `references/`、`assets/` 和 `scripts/`。内置工具可以读取脚本文件，但不会执行脚本。Skill 工具仍是普通 Blades 工具，因此权限边界继续由 `WithPolicy` 控制；frontmatter 中的 `allowed-tools` 仅作为元数据暴露，不会绕过 Policy。
+
+## 流式输出
+
+应用需要增量输出时，可以使用 `Runner.RunStream`：
+
+```go
+out, err := blades.NewRunner(agent).RunStream(ctx, event.NewPrompt("Write a haiku."))
+if err != nil {
+    return err
+}
+for e := range out {
+    switch v := e.(type) {
+    case event.TextDelta:
+        fmt.Print(v.Text)
+    case event.AssistantMessageEnd:
+        log.Printf("本次调用 usage: %+v", v.Usage)
+    case event.Error:
+        return v.Err
+    }
+}
+```
+
+如果应用需要在 Agent 运行过程中继续发送 steer 或 abort 等输入，可以使用 `Runner.RunLive`。
+
+## 文档
+
+- [文档索引](./docs/INDEX.md)
+- [Event 系统与 Agent Loop](./docs/design-event-agent-loop.md)
+- [Model 与 Provider](./docs/design-model-provider.md)
+- [工具系统](./docs/design-tool-system.md)
+- [Agent 组合与编排](./docs/design-agent-orchestration.md)
+- [开发规范](./docs/DEVELOPMENT_GUIDE.md)
+
+## 开发
+
+根目录 `Makefile` 会发现所有 Go module，并逐个运行检查：
+
+```sh
+make tidy
+make build
+make test
+make all
+```
+
+针对性迭代可以直接跑包级测试：
+
+```sh
+go test -race ./event
+go test -race ./tests/agent
+(cd contrib/openai && go test -race ./...)
+```
+
+## 许可证
+
+Blades 使用 MIT 许可证，详见 [LICENSE](LICENSE)。

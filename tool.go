@@ -2,63 +2,59 @@ package blades
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 
+	"github.com/go-kratos/blades/content"
+	"github.com/go-kratos/blades/event"
 	"github.com/go-kratos/blades/tools"
-	"github.com/google/jsonschema-go/jsonschema"
 )
 
-// agentTool is a tool that wraps an Agent.
-type agentTool struct {
-	Agent
-}
-
-// NewAgentTool creates a new tool that wraps the given Agent.
+// NewAgentTool wraps an Agent as a tools.Tool so it can be called by another Agent.
 func NewAgentTool(agent Agent) tools.Tool {
-	return &agentTool{Agent: agent}
+	return &agentTool{agent: agent}
 }
 
-// InputSchema returns the input schema of the underlying Agent, if it has one.
-func (a *agentTool) InputSchema() *jsonschema.Schema {
-	if agent, ok := a.Agent.(interface {
-		InputSchema() *jsonschema.Schema
-	}); ok {
-		return agent.InputSchema()
-	}
-	return nil
+type agentTool struct {
+	agent Agent
 }
 
-// OutputSchema returns the output schema of the underlying Agent, if it has one.
-func (a *agentTool) OutputSchema() *jsonschema.Schema {
-	if agent, ok := a.Agent.(interface {
-		OutputSchema() *jsonschema.Schema
-	}); ok {
-		return agent.OutputSchema()
+func (t *agentTool) Spec() tools.ToolSpec {
+	spec := tools.ToolSpec{
+		Name:        t.agent.Name(),
+		Description: t.agent.Description(),
 	}
-	return nil
+	if sp, ok := t.agent.(Schemaer); ok {
+		spec.InputSchema = sp.InputSchema()
+		spec.OutputSchema = sp.OutputSchema()
+	}
+	return spec
 }
 
-// Handle runs the underlying Agent with the given input and returns the output.
-// The sub-agent runs in an isolated session so its internal conversation history
-// does not pollute the calling agent's session.
-func (a *agentTool) Handle(ctx context.Context, input string) (string, error) {
-	msg := UserMessage(input)
-	// Attribute the delegation message to the calling agent rather than "user".
-	if caller, ok := FromAgentContext(ctx); ok {
-		msg.Author = caller.Name()
+func (t *agentTool) Handle(ctx context.Context, input json.RawMessage) (*tools.Result, error) {
+	var text string
+	if err := json.Unmarshal(input, &text); err != nil {
+		text = string(input)
 	}
-	subCtx := NewSessionContext(ctx, NewSession())
-	iter := a.Agent.Run(subCtx, &Invocation{Message: msg})
-	var (
-		err   error
-		final *Message
-	)
-	for final, err = range iter {
-		if err != nil {
-			return "", err
+
+	in := make(chan event.Input, 1)
+	in <- event.NewPrompt(text)
+	close(in)
+
+	output, err := t.agent.Run(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+
+	var parts []content.Part
+	for out := range output {
+		switch v := out.(type) {
+		case event.TurnEnd:
+			parts = slices.Clone(v.Parts)
+		case event.Error:
+			return nil, v.Err
 		}
 	}
-	if final != nil {
-		return final.Text(), nil
-	}
-	return "", ErrNoFinalResponse
+
+	return &tools.Result{Parts: parts}, nil
 }

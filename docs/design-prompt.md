@@ -1,0 +1,154 @@
+---
+type: design
+title: Prompt 构建
+date: 2026-05-05
+status: draft
+parent: design-agent-framework.md
+related: [design-agent-framework.md]
+tags: [agentos, prompt, context, system]
+---
+
+# Prompt 构建
+
+## 概述
+
+`prompt/` 负责把静态说明、动态上下文、系统文本和 memory recall 结果构造成有序 `content.Part`。v1 只保留两个核心抽象：`Builder` 与函数类型 `Section`。
+
+Prompt 包不直接表示产品模式、工具排序或 provider 细节。Agent Loop 负责把 Builder 输出严格渲染为 `model.Request.System`，并保证 `model.Request` 不包含 stream 开关。
+
+## Builder 接口
+
+```go
+package prompt
+
+type Builder interface {
+    Build(ctx context.Context) ([]content.Part, error)
+}
+```
+
+`Build` 返回可直接进入上下文构建流程的 part 序列。调用方应传入带取消、deadline、trace 和 typed capability 的 `context.Context`。
+
+Builder 不缓存全局状态；缓存策略由 Section 实现、应用层或 provider 转换层决定。
+
+## Section 函数类型
+
+```go
+type Section func(ctx context.Context) ([]content.Part, error)
+```
+
+`Section` 是函数类型，不是结构体，也不是接口。它足以表达静态文本、动态环境、memory recall、工具提示和应用层 mode 提示等输入，同时保持组合成本很低。
+
+Section 必须返回 `[]content.Part`。`content.Part` 提供 Text、Blob、Thinking 等内置叶子，也允许应用通过 `ContentKind()` 定义扩展叶子。
+
+`Section` 自身实现 `Builder`，单段 prompt 可以直接传给 `WithPrompt`，多段 prompt 再用 `prompt.New(...)` 组合。
+
+## 内置工厂
+
+```go
+func Static(parts ...content.Part) Section
+
+func Text(text string) Section
+
+func Memory(mem memory.Memory, query func(context.Context) (memory.Query, error)) Section
+```
+
+语义：
+
+- `Static` 返回固定 part 序列。
+- `Text` 返回固定文本 part；Agent Loop 在请求组装阶段渲染到 `model.Request.System`。
+- 动态 section 直接使用 `prompt.Section(func(ctx context.Context) ([]content.Part, error) { ... })`，或在 `prompt.New` 中传入同签名函数字面量。
+- `Memory` 调用 `memory.Memory.Recall(ctx, query)`，把召回到的 entries 渲染为一段系统文本。
+
+示例：
+
+```go
+b := prompt.New(
+    prompt.Text("You are a concise coding assistant."),
+    prompt.Static(content.Text("Project: blades")),
+    prompt.Section(func(ctx context.Context) ([]content.Part, error) {
+        s, ok := session.FromContext(ctx)
+        if !ok {
+            return nil, nil
+        }
+        return []content.Part{content.Text{Text: "Session: " + s.ID()}}, nil
+    }),
+    prompt.Memory(
+        mem,
+        func(ctx context.Context) (memory.Query, error) {
+            return memory.Query{Text: "current task", Limit: 8}, nil
+        },
+    ),
+)
+
+parts, err := b.Build(ctx)
+```
+
+## prompt.New 顺序拼接
+
+默认 Builder 按传入顺序执行 Section，并按顺序拼接返回的 part。
+
+```go
+func New(sections ...Section) Builder
+```
+
+规则：
+
+1. 前一个 Section 的输出先进入结果。
+2. 任一 Section 返回错误，`Build` 立即返回该错误。
+3. nil 或空输出被跳过。
+4. Builder 不重排、不去重、不解释业务优先级。
+
+需要优先级、条件开关或 profile 的应用可以在创建 `prompt.New` 前自行组织 Section 列表。
+
+## System section 到 model.Request.System
+
+Agent Loop 是 prompt 输出进入模型请求的边界。Builder 输出的 `[]content.Part` 与 `model.Request.System: string` 的结构差异，统一由 Loop 通过 `prompt.JoinText` 处理：
+
+```go
+parts, err := builder.Build(ctx)
+if err != nil {
+    return err
+}
+system, err := prompt.JoinText(parts)
+if err != nil {
+    return err
+}
+
+req := &model.Request{
+    System:   system,
+    Messages: messages,
+    Tools:    toolSpecs,
+}
+```
+
+契约：
+
+- Builder 的全部输出都属于 system prompt。
+- `prompt.JoinText(parts)` 按顺序拼接 `content.Text`，空文本跳过。
+- 非文本 part 在 system prompt 中返回明确错误，不再静默丢弃。
+- `model.Request.System` 是单段 `string`，承载 provider-neutral 系统上下文；prompt 包不负责注入 messages，避免 Section 直接依赖 provider adapter。
+
+当前 v1 的 system 渲染规则由 Agent Loop 请求构造阶段固定执行。应用层若需要完全不同的 system / message 组装规则，应实现自定义 `blades.Agent`；未来若开放局部替换点，应作为独立协议变更补充测试和文档。
+
+## cache control
+
+Cache control 不进入 `model.Request` 顶层字段；走 `model.Request.Options` 中的 `CacheHint{Scope, TTL}` 表达，由 provider 转换层选择性解释（不支持的 provider 安全忽略）。
+
+这样做的边界更清晰：
+
+- `prompt/` 只生产 part。
+- `model/` 表达 provider-neutral 请求结构；`Options` 承载可选 hint。
+- contrib provider 把字段转换为 Anthropic、OpenAI、Gemini 等具体参数。
+
+## 设计决策
+
+1. **函数型 Section**：减少样板代码，便于应用层按需组合。
+2. **Text 而非 System**：prompt 包整体只构建 system prompt，单个 section 不再重复标注 system 语义。
+3. **memory 通过 Section 注入**：Memory 不进入 root Agent 配置，prompt 是长期上下文进入请求的自然位置。
+4. **缓存字段贴近协议对象**：cache control 属于 part 或 system block 的元信息，不需要额外抽象层。
+
+## 与红线对照
+
+- r24：`Builder.Build(ctx) ([]content.Part, error)` 与 `Section func(ctx) ([]content.Part, error)`。
+- r21：Memory 通过 `prompt.Memory(mem, query)` 注入 recall 结果，不进入 root Agent 配置。Memory 接口本身固定为 Recall+Remember+Forget 三方法，详见 [design-memory.md](design-memory.md)。
+- r1-r3：遵守 `content.Part` 单一共享接口、`model.Message` 与 `model.Request` v1 协议形态。

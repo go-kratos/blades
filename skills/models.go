@@ -1,15 +1,16 @@
+// Package skills provides progressive disclosure for reusable agent instructions.
 package skills
 
 import (
+	"encoding/json"
 	"fmt"
-	"reflect"
 	"regexp"
 	"sort"
 )
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// Frontmatter describes metadata in SKILL.md.
+// Frontmatter describes the metadata declared by a SKILL.md file.
 type Frontmatter struct {
 	Name          string
 	Description   string
@@ -19,7 +20,7 @@ type Frontmatter struct {
 	Metadata      map[string]any
 }
 
-// Validate validates skill frontmatter.
+// Validate validates frontmatter according to the Agent Skills conventions.
 func (f Frontmatter) Validate() error {
 	if len(f.Name) > 64 {
 		return fmt.Errorf("skills: name must be at most 64 characters")
@@ -39,191 +40,98 @@ func (f Frontmatter) Validate() error {
 	return nil
 }
 
-// Resources keeps skill files by relative path.
+// Resources contains optional files bundled with a skill.
 type Resources struct {
 	References map[string]string
 	Assets     map[string][]byte
 	Scripts    map[string]string
 }
 
-func (r Resources) GetReference(path string) (string, bool) {
-	v, ok := r.References[path]
-	return v, ok
-}
+// ListReferences returns sorted reference paths.
+func (r Resources) ListReferences() []string { return sortedKeys(r.References) }
 
-func (r Resources) GetAsset(path string) ([]byte, bool) {
-	v, ok := r.Assets[path]
-	return v, ok
-}
+// ListAssets returns sorted asset paths.
+func (r Resources) ListAssets() []string { return sortedKeys(r.Assets) }
 
-func (r Resources) GetScript(path string) (string, bool) {
-	v, ok := r.Scripts[path]
-	return v, ok
-}
+// ListScripts returns sorted script paths.
+func (r Resources) ListScripts() []string { return sortedKeys(r.Scripts) }
 
-func (r Resources) ListReferences() []string {
-	return listKeys(r.References)
-}
-
-func (r Resources) ListAssets() []string {
-	return listKeys(r.Assets)
-}
-
-func (r Resources) ListScripts() []string {
-	return listKeys(r.Scripts)
-}
-
-func listKeys[T any](m map[string]T) []string {
-	if len(m) == 0 {
+func sortedKeys[T any](items map[string]T) []string {
+	if len(items) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+	keys := make([]string, 0, len(items))
+	for key := range items {
+		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	return keys
 }
 
-// Skill is the minimal skill contract.
+// Skill is the minimal contract required by the agent runtime.
 type Skill interface {
 	Name() string
 	Description() string
 	Instruction() string
 }
 
-// FrontmatterProvider provides skill frontmatter data.
+// FrontmatterProvider exposes complete frontmatter for a skill.
 type FrontmatterProvider interface {
 	Frontmatter() Frontmatter
 }
 
-// ResourcesProvider provides skill resources data.
+// ResourcesProvider exposes optional resources for a skill.
 type ResourcesProvider interface {
 	Resources() Resources
 }
 
-// staticSkill is the default in-memory skill implementation.
-type staticSkill struct {
-	frontmatter Frontmatter
-	instruction string
-	resources   Resources
+// Definition is an in-memory Skill implementation suitable for registries and databases.
+type Definition struct {
+	Meta         Frontmatter
+	Instructions string
+	Files        Resources
 }
 
-func (s *staticSkill) Name() string {
-	if s == nil {
-		return ""
+// New creates and validates an in-memory skill.
+func New(frontmatter Frontmatter, instruction string, resources Resources) (Skill, error) {
+	skill := Definition{Meta: frontmatter, Instructions: instruction, Files: resources}
+	if err := skill.Meta.Validate(); err != nil {
+		return nil, err
 	}
-	return s.frontmatter.Name
+	metadata, err := normalizeMetadataMap(skill.Meta.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	skill.Meta.Metadata = metadata
+	return skill, nil
 }
 
-func (s *staticSkill) Description() string {
-	if s == nil {
-		return ""
-	}
-	return s.frontmatter.Description
-}
+// Name returns the stable skill name.
+func (d Definition) Name() string { return d.Meta.Name }
 
-func (s *staticSkill) Instruction() string {
-	if s == nil {
-		return ""
-	}
-	return s.instruction
-}
+// Description returns the short catalog description.
+func (d Definition) Description() string { return d.Meta.Description }
 
-func (s *staticSkill) Frontmatter() Frontmatter {
-	if s == nil {
-		return Frontmatter{}
-	}
-	return s.frontmatter
-}
+// Instruction returns the full skill instructions.
+func (d Definition) Instruction() string { return d.Instructions }
 
-func (s *staticSkill) Resources() Resources {
-	if s == nil {
-		return Resources{}
-	}
-	return s.resources
-}
+// Frontmatter returns the complete skill metadata.
+func (d Definition) Frontmatter() Frontmatter { return d.Meta }
+
+// Resources returns files bundled with the skill.
+func (d Definition) Resources() Resources { return d.Files }
 
 func normalizeMetadataMap(value any) (map[string]any, error) {
 	if value == nil {
 		return nil, nil
 	}
-	normalized, err := normalizeMetadataValue(value)
+	data, err := json.Marshal(value)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("skills: metadata must be JSON-compatible: %w", err)
 	}
-	items, ok := normalized.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("skills: metadata must be a map")
+	var normalized map[string]any
+	if err := json.Unmarshal(data, &normalized); err != nil {
+		return nil, fmt.Errorf("skills: metadata must be a map: %w", err)
 	}
-	return items, nil
-}
-
-func normalizeMetadataValue(value any) (any, error) {
-	switch v := value.(type) {
-	case nil, string, bool,
-		int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64,
-		float32, float64:
-		return v, nil
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			normalized, err := normalizeMetadataValue(item)
-			if err != nil {
-				return nil, err
-			}
-			out[key] = normalized
-		}
-		return out, nil
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			normalized, err := normalizeMetadataValue(item)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = normalized
-		}
-		return out, nil
-	}
-
-	rv := reflect.ValueOf(value)
-	if !rv.IsValid() {
-		return nil, nil
-	}
-
-	switch rv.Kind() {
-	case reflect.Interface, reflect.Pointer:
-		if rv.IsNil() {
-			return nil, nil
-		}
-		return normalizeMetadataValue(rv.Elem().Interface())
-	case reflect.Map:
-		if rv.Type().Key().Kind() != reflect.String {
-			return nil, fmt.Errorf("skills: metadata map keys must be strings")
-		}
-		out := make(map[string]any, rv.Len())
-		iter := rv.MapRange()
-		for iter.Next() {
-			normalized, err := normalizeMetadataValue(iter.Value().Interface())
-			if err != nil {
-				return nil, err
-			}
-			out[iter.Key().String()] = normalized
-		}
-		return out, nil
-	case reflect.Slice, reflect.Array:
-		out := make([]any, rv.Len())
-		for i := range rv.Len() {
-			normalized, err := normalizeMetadataValue(rv.Index(i).Interface())
-			if err != nil {
-				return nil, err
-			}
-			out[i] = normalized
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("skills: metadata value of type %T is not JSON-compatible", value)
-	}
+	return normalized, nil
 }

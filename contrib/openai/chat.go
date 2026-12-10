@@ -4,17 +4,24 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"log"
+	"errors"
+	"fmt"
+	"iter"
+	"strings"
 
-	"github.com/go-kratos/blades"
+	"github.com/go-kratos/blades/content"
+	"github.com/go-kratos/blades/jsonrepair"
+	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	sdkoption "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/shared"
 )
 
-type Config struct {
+var ErrChatRequestNil = errors.New("openai/chat: request is nil")
+
+type ChatConfig struct {
 	BaseURL          string
 	APIKey           string
 	Seed             int64
@@ -25,35 +32,100 @@ type Config struct {
 	TopP             float64
 	StopSequences    []string
 	ExtraFields      map[string]any
-	RequestOptions   []option.RequestOption
+	RequestOptions   []sdkoption.RequestOption
+	ModelOptions     []model.Option
 	ReasoningEffort  shared.ReasoningEffort
+	// ContentPartEncoders extend user-content encoding for OpenAI-compatible APIs.
+	ContentPartEncoders []ChatContentPartEncoder
+	// ToolInputJSONRepairer repairs malformed completed tool input before it is
+	// emitted. Nil disables repair.
+	ToolInputJSONRepairer jsonrepair.Repairer
 }
 
-// chatModel implements blades.chatModel for OpenAI-compatible chat models.
+// ChatOption configures an OpenAI chat model provider.
+type ChatOption func(*ChatConfig)
+
+// WithContentPartEncoders appends custom Chat Completions content encoders.
+func WithContentPartEncoders(encoders ...ChatContentPartEncoder) ChatOption {
+	return func(c *ChatConfig) {
+		c.ContentPartEncoders = append(c.ContentPartEncoders, encoders...)
+	}
+}
+
+// WithConfig applies a full ChatConfig value.
+func WithConfig(config ChatConfig) ChatOption {
+	return func(c *ChatConfig) {
+		*c = config
+	}
+}
+
+// WithBaseURL sets a custom API base URL.
+func WithBaseURL(baseURL string) ChatOption {
+	return func(c *ChatConfig) {
+		c.BaseURL = baseURL
+	}
+}
+
+// WithAPIKey sets the API key.
+func WithAPIKey(apiKey string) ChatOption {
+	return func(c *ChatConfig) {
+		c.APIKey = apiKey
+	}
+}
+
+// WithRequestOptions appends SDK request options.
+func WithRequestOptions(opts ...sdkoption.RequestOption) ChatOption {
+	return func(c *ChatConfig) {
+		c.RequestOptions = append(c.RequestOptions, opts...)
+	}
+}
+
+// WithParallelToolCalls configures whether the model may emit multiple tool calls in one response.
+func WithParallelToolCalls(enabled bool) ChatOption {
+	return func(c *ChatConfig) {
+		c.ModelOptions = model.MergeOptions(c.ModelOptions, []model.Option{
+			model.ParallelToolCalls{Enabled: enabled},
+		})
+	}
+}
+
+// WithToolInputJSONRepairer configures receive-side repair for malformed tool
+// input JSON. Nil disables repair.
+func WithToolInputJSONRepairer(repairer jsonrepair.Repairer) ChatOption {
+	return func(c *ChatConfig) {
+		c.ToolInputJSONRepairer = repairer
+	}
+}
+
+// NewChat constructs an OpenAI chat provider. The API key is read
+// from the SDK default environment variables unless WithAPIKey is used.
+func NewChat(modelName string, opts ...ChatOption) model.Provider {
+	config := ChatConfig{ToolInputJSONRepairer: jsonrepair.New()}
+	for _, opt := range opts {
+		opt(&config)
+	}
+	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
+	if config.BaseURL != "" {
+		sdkOpts = append(sdkOpts, sdkoption.WithBaseURL(config.BaseURL))
+	}
+	if config.APIKey != "" {
+		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
+	}
+	return &chatModel{
+		model:  modelName,
+		config: config,
+		client: openai.NewClient(sdkOpts...),
+	}
+}
+
+// chatModel implements model.Provider for OpenAI-compatible chat models.
 type chatModel struct {
 	model  string
-	config Config
+	config ChatConfig
 	client openai.Client
 }
 
-// NewModel constructs an OpenAI provider. The API key is read from
-// the OPENAI_API_KEY environment variable. If OPENAI_BASE_URL is set,
-// it is used as the API base URL; otherwise the library default is used.
-func NewModel(model string, config Config) blades.ModelProvider {
-	opts := config.RequestOptions
-	// Set base URL and API key if provided
-	if config.BaseURL != "" {
-		opts = append(opts, option.WithBaseURL(config.BaseURL))
-	}
-	if config.APIKey != "" {
-		opts = append(opts, option.WithAPIKey(config.APIKey))
-	}
-	return &chatModel{
-		model:  model,
-		config: config,
-		client: openai.NewClient(opts...),
-	}
-}
+var _ model.Provider = (*chatModel)(nil)
 
 // Name returns the model name.
 func (m *chatModel) Name() string {
@@ -61,7 +133,7 @@ func (m *chatModel) Name() string {
 }
 
 // Generate executes a non-streaming chat completion request.
-func (m *chatModel) Generate(ctx context.Context, req *blades.ModelRequest) (*blades.ModelResponse, error) {
+func (m *chatModel) Generate(ctx context.Context, req *model.Request) (*model.Response, error) {
 	params, err := m.toChatCompletionParams(false, req)
 	if err != nil {
 		return nil, err
@@ -70,17 +142,12 @@ func (m *chatModel) Generate(ctx context.Context, req *blades.ModelRequest) (*bl
 	if err != nil {
 		return nil, err
 	}
-	res, err := choiceToResponse(ctx, params, chatResponse)
-	if err != nil {
-		return nil, err
-	}
-	return res, nil
+	return choiceToResponse(chatResponse, m.config.ToolInputJSONRepairer)
 }
 
-// NewStreaming streams chat completion chunks and converts each choice delta
-// into a ModelResponse for incremental consumption.
-func (m *chatModel) NewStreaming(ctx context.Context, req *blades.ModelRequest) blades.Generator[*blades.ModelResponse, error] {
-	return func(yield func(*blades.ModelResponse, error) bool) {
+// Stream streams chat completion chunks.
+func (m *chatModel) Stream(ctx context.Context, req *model.Request) iter.Seq2[*model.Chunk, error] {
+	return func(yield func(*model.Chunk, error) bool) {
 		params, err := m.toChatCompletionParams(true, req)
 		if err != nil {
 			yield(nil, err)
@@ -88,16 +155,18 @@ func (m *chatModel) NewStreaming(ctx context.Context, req *blades.ModelRequest) 
 		}
 		streaming := m.client.Chat.Completions.NewStreaming(ctx, params)
 		defer streaming.Close()
-		acc := openai.ChatCompletionAccumulator{}
+		accumulator := newChatStreamAccumulator(m.config.ToolInputJSONRepairer)
 		for streaming.Next() {
 			chunk := streaming.Current()
-			acc.AddChunk(chunk)
-			message, err := chunkChoiceToResponse(ctx, chunk.Choices)
+			converted, err := accumulator.addChunk(chunk)
 			if err != nil {
 				yield(nil, err)
 				return
 			}
-			if !yield(message, nil) {
+			if len(converted.Parts) == 0 && converted.StopReason == "" && converted.Usage == nil {
+				continue
+			}
+			if !yield(converted, nil) {
 				return
 			}
 		}
@@ -105,26 +174,23 @@ func (m *chatModel) NewStreaming(ctx context.Context, req *blades.ModelRequest) 
 			yield(nil, err)
 			return
 		}
-		finalResponse, err := choiceToResponse(ctx, params, &acc.ChatCompletion)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		yield(finalResponse, nil)
 	}
 }
 
 // toChatCompletionParams converts a generic model request into OpenAI params.
-func (m *chatModel) toChatCompletionParams(isStreaming bool, req *blades.ModelRequest) (openai.ChatCompletionNewParams, error) {
-	tools, err := toTools(req.Tools)
+func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request) (openai.ChatCompletionNewParams, error) {
+	if req == nil {
+		return openai.ChatCompletionNewParams{}, ErrChatRequestNil
+	}
+	toolParams, err := toTools(req.Tools)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, err
 	}
 	params := openai.ChatCompletionNewParams{
-		Tools:           tools,
-		Model:           m.model,
+		Tools:           toolParams,
+		Model:           shared.ChatModel(m.model),
 		ReasoningEffort: m.config.ReasoningEffort,
-		Messages:        make([]openai.ChatCompletionMessageParamUnion, 0, len(req.Messages)),
+		Messages:        make([]openai.ChatCompletionMessageParamUnion, 0, len(req.Messages)+1),
 	}
 	if m.config.Seed > 0 {
 		params.Seed = param.NewOpt(m.config.Seed)
@@ -150,89 +216,150 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *blades.ModelRe
 	if len(m.config.ExtraFields) > 0 {
 		params.SetExtraFields(m.config.ExtraFields)
 	}
-	if req.OutputSchema != nil {
-		schemaParam := openai.ResponseFormatJSONSchemaJSONSchemaParam{
-			Name:   "structured_outputs",
-			Schema: req.OutputSchema,
-			Strict: openai.Bool(true),
-		}
-		if req.OutputSchema.Title != "" {
-			schemaParam.Name = req.OutputSchema.Title
-		}
-		if req.OutputSchema.Description != "" {
-			schemaParam.Description = openai.String(req.OutputSchema.Description)
-		}
-		params.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{
-			OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{JSONSchema: schemaParam},
-		}
-	}
+	applyModelOptions(&params, model.MergeOptions(m.config.ModelOptions, req.Options))
 	if isStreaming {
 		params.StreamOptions = openai.ChatCompletionStreamOptionsParam{
 			IncludeUsage: openai.Bool(true),
 		}
 	}
-	if req.Instruction != nil {
-		params.Messages = append(params.Messages, openai.SystemMessage(toTextParts(req.Instruction)))
+	if req.System != "" {
+		params.Messages = append(params.Messages, openai.SystemMessage([]openai.ChatCompletionContentPartTextParam{{Text: req.System}}))
 	}
 	for _, msg := range req.Messages {
-		switch msg.Role {
-		case blades.RoleUser:
-			params.Messages = append(params.Messages, openai.UserMessage(toContentParts(msg)))
-		case blades.RoleAssistant:
-			params.Messages = append(params.Messages, openai.AssistantMessage(msg.Text()))
-		case blades.RoleSystem:
-			params.Messages = append(params.Messages, openai.SystemMessage(toTextParts(msg)))
-		case blades.RoleTool:
-			params.Messages = append(params.Messages, toToolCallMessage(msg))
-			// Also include any tool responses in the messages.
-			for _, part := range msg.Parts {
-				switch v := any(part).(type) {
-				case blades.ToolPart:
-					params.Messages = append(params.Messages, openai.ToolMessage(v.Response, v.ID))
-				}
-			}
+		messages, err := m.toMessageParams(msg)
+		if err != nil {
+			return openai.ChatCompletionNewParams{}, err
 		}
+		params.Messages = append(params.Messages, messages...)
 	}
 	return params, nil
 }
 
-func toToolCallMessage(msg *blades.Message) openai.ChatCompletionMessageParamUnion {
-	toolCalls := make([]openai.ChatCompletionMessageToolCallUnionParam, 0, len(msg.Parts))
-	for _, part := range msg.Parts {
-		switch v := any(part).(type) {
-		case blades.ToolPart:
+func applyModelOptions(params *openai.ChatCompletionNewParams, opts []model.Option) {
+	for _, opt := range opts {
+		switch o := opt.(type) {
+		case model.ParallelToolCalls:
+			params.ParallelToolCalls = openai.Bool(o.Enabled)
+		case model.ReasoningEffort:
+			if o.Level != "" {
+				params.ReasoningEffort = shared.ReasoningEffort(o.Level)
+			}
+		case model.ResponseFormat:
+			if o.Schema != nil {
+				schemaParam := openai.ResponseFormatJSONSchemaJSONSchemaParam{
+					Name:   "structured_outputs",
+					Schema: o.Schema,
+					Strict: openai.Bool(o.Strict),
+				}
+				if o.Schema.Title != "" {
+					schemaParam.Name = o.Schema.Title
+				}
+				if o.Schema.Description != "" {
+					schemaParam.Description = openai.String(o.Schema.Description)
+				}
+				params.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{
+					OfJSONSchema: &openai.ResponseFormatJSONSchemaParam{JSONSchema: schemaParam},
+				}
+			}
+		case model.Sampling:
+			if o.Temperature != nil {
+				params.Temperature = param.NewOpt(*o.Temperature)
+			}
+			if o.TopP != nil {
+				params.TopP = param.NewOpt(*o.TopP)
+			}
+			if o.MaxTokens != nil {
+				params.MaxCompletionTokens = param.NewOpt(int64(*o.MaxTokens))
+			}
+			if len(o.Stop) > 0 {
+				params.Stop = openai.ChatCompletionNewParamsStopUnion{OfStringArray: o.Stop}
+			}
+		}
+	}
+}
+
+func (m *chatModel) toMessageParams(msg *model.Message) ([]openai.ChatCompletionMessageParamUnion, error) {
+	if msg == nil {
+		return nil, nil
+	}
+	switch msg.Role {
+	case model.RoleUser:
+		parts, err := m.toContentParts(msg.Parts)
+		if err != nil {
+			return nil, err
+		}
+		return []openai.ChatCompletionMessageParamUnion{openai.UserMessage(parts)}, nil
+	case model.RoleAssistant:
+		return []openai.ChatCompletionMessageParamUnion{toAssistantMessage(msg.Parts)}, nil
+	case model.RoleTool:
+		return m.toToolMessages(msg.Parts)
+	default:
+		parts, err := m.toContentParts(msg.Parts)
+		if err != nil {
+			return nil, err
+		}
+		return []openai.ChatCompletionMessageParamUnion{openai.UserMessage(parts)}, nil
+	}
+}
+
+func toAssistantMessage(parts []content.Part) openai.ChatCompletionMessageParamUnion {
+	text := textFromParts(parts)
+	toolCalls := make([]openai.ChatCompletionMessageToolCallUnionParam, 0)
+	for _, part := range parts {
+		if toolUse, ok := part.(content.ToolUse); ok {
 			toolCalls = append(toolCalls, openai.ChatCompletionMessageToolCallUnionParam{
 				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
-					ID: v.ID,
+					ID: toolUse.ID,
 					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
-						Name:      v.Name,
-						Arguments: v.Request,
+						Name:      toolUse.Name,
+						Arguments: string(toolUse.Input),
 					},
 				},
 			})
 		}
 	}
-	return openai.ChatCompletionMessageParamUnion{
-		OfAssistant: &openai.ChatCompletionAssistantMessageParam{
-			ToolCalls: toolCalls,
-		},
+	if len(toolCalls) == 0 {
+		return openai.AssistantMessage(text)
 	}
+	msg := openai.ChatCompletionAssistantMessageParam{ToolCalls: toolCalls}
+	if text != "" {
+		msg.Content = openai.ChatCompletionAssistantMessageParamContentUnion{OfString: openai.String(text)}
+	}
+	return openai.ChatCompletionMessageParamUnion{OfAssistant: &msg}
 }
 
-func toTools(tools []tools.Tool) ([]openai.ChatCompletionToolUnionParam, error) {
-	if len(tools) == 0 {
+func (m *chatModel) toToolMessages(parts []content.Part) ([]openai.ChatCompletionMessageParamUnion, error) {
+	var messages []openai.ChatCompletionMessageParamUnion
+	var userParts []content.Part
+	for _, part := range parts {
+		if result, ok := part.(content.ToolResult); ok {
+			messages = append(messages, openai.ToolMessage(textFromParts(result.Parts), result.ID))
+			continue
+		}
+		userParts = append(userParts, part)
+	}
+	contentParts, err := m.toContentParts(userParts)
+	if err != nil {
+		return nil, err
+	}
+	if len(contentParts) > 0 {
+		messages = append(messages, openai.UserMessage(contentParts))
+	}
+	return messages, nil
+}
+
+func toTools(toolSpecs []tools.ToolSpec) ([]openai.ChatCompletionToolUnionParam, error) {
+	if len(toolSpecs) == 0 {
 		return nil, nil
 	}
-	params := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
-	for _, tool := range tools {
-		fn := openai.FunctionDefinitionParam{
-			Name: tool.Name(),
+	params := make([]openai.ChatCompletionToolUnionParam, 0, len(toolSpecs))
+	for _, spec := range toolSpecs {
+		fn := shared.FunctionDefinitionParam{Name: spec.Name}
+		if spec.Description != "" {
+			fn.Description = openai.String(spec.Description)
 		}
-		if tool.Description() != "" {
-			fn.Description = openai.String(tool.Description())
-		}
-		if tool.InputSchema() != nil {
-			b, err := json.Marshal(tool.InputSchema())
+		if spec.InputSchema != nil {
+			b, err := json.Marshal(spec.InputSchema)
 			if err != nil {
 				return nil, err
 			}
@@ -240,147 +367,243 @@ func toTools(tools []tools.Tool) ([]openai.ChatCompletionToolUnionParam, error) 
 				return nil, err
 			}
 		}
-		unionParam := openai.ChatCompletionToolUnionParam{
-			OfFunction: &openai.ChatCompletionFunctionToolParam{
-				Function: fn,
-			},
-		}
-		params = append(params, unionParam)
+		params = append(params, openai.ChatCompletionFunctionTool(fn))
 	}
 	return params, nil
 }
 
-// toTextParts converts message parts to text-only parts (system/assistant messages).
-func toTextParts(message *blades.Message) []openai.ChatCompletionContentPartTextParam {
-	parts := make([]openai.ChatCompletionContentPartTextParam, 0, len(message.Parts))
-	for _, part := range message.Parts {
-		switch v := part.(type) {
-		case blades.TextPart:
-			parts = append(parts, openai.ChatCompletionContentPartTextParam{Text: v.Text})
+// toContentParts converts message parts to OpenAI content parts.
+func (m *chatModel) toContentParts(parts []content.Part) ([]openai.ChatCompletionContentPartUnionParam, error) {
+	out := make([]openai.ChatCompletionContentPartUnionParam, 0, len(parts))
+	for _, part := range parts {
+		encoded, err := m.encodeContentPart(part)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, encoded)
 	}
-	return parts
+	return out, nil
 }
 
-// toContentParts converts message parts to OpenAI content parts (multi-modal user input).
-func toContentParts(message *blades.Message) []openai.ChatCompletionContentPartUnionParam {
-	parts := make([]openai.ChatCompletionContentPartUnionParam, 0, len(message.Parts))
-	for _, part := range message.Parts {
-		switch v := part.(type) {
-		case blades.TextPart:
-			parts = append(parts, openai.TextContentPart(v.Text))
-		case blades.FilePart:
-			// Handle different content types based on MIME type
-			switch v.MIMEType.Type() {
-			case "image":
-				parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
-					URL: v.URI,
-				}))
-			case "audio":
-				parts = append(parts, openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
-					Data:   v.URI,
-					Format: v.MIMEType.Format(),
-				}))
-			default:
-				log.Println("failed to process file part with MIME type:", v.MIMEType)
-			}
-		case blades.DataPart:
-			// Handle different content types based on MIME type
-			switch v.MIMEType.Type() {
-			case "image":
-				mimeType := string(v.MIMEType)
-				base64Data := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(v.Bytes)
-				parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
-					URL: base64Data,
-				}))
-			case "audio":
-				parts = append(parts, openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
-					Data:   "data:;base64," + base64.StdEncoding.EncodeToString(v.Bytes),
-					Format: v.MIMEType.Format(),
-				}))
-			default:
-				fileParam := openai.ChatCompletionContentPartFileFileParam{
-					FileData: param.NewOpt(base64.StdEncoding.EncodeToString(v.Bytes)),
-					Filename: param.NewOpt(v.Name),
-				}
-				parts = append(parts, openai.FileContentPart(fileParam))
-			}
+func (m *chatModel) encodeContentPart(part content.Part) (openai.ChatCompletionContentPartUnionParam, error) {
+	for _, encoder := range m.config.ContentPartEncoders {
+		if encoder == nil {
+			continue
+		}
+		encoded, handled, err := encoder.EncodeChatContentPart(part)
+		if err != nil {
+			return openai.ChatCompletionContentPartUnionParam{}, fmt.Errorf("openai/chat: encode content part %q with %T: %w", contentPartKind(part), encoder, err)
+		}
+		if handled {
+			return encoded, nil
 		}
 	}
-	return parts
+
+	switch v := part.(type) {
+	case content.Text:
+		return openai.TextContentPart(v.Text), nil
+	case content.FilePart:
+		switch mimeKind(v.MIME) {
+		case "image":
+			return openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: v.URI}), nil
+		case "audio":
+			return openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
+				Data:   v.URI,
+				Format: mimeFormat(v.MIME),
+			}), nil
+		}
+	case content.DataPart:
+		switch mimeKind(v.MIME) {
+		case "image":
+			base64Data := "data:" + v.MIME + ";base64," + base64.StdEncoding.EncodeToString(v.Bytes)
+			return openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: base64Data}), nil
+		case "audio":
+			return openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
+				Data:   base64.StdEncoding.EncodeToString(v.Bytes),
+				Format: mimeFormat(v.MIME),
+			}), nil
+		default:
+			return openai.FileContentPart(openai.ChatCompletionContentPartFileFileParam{
+				FileData: param.NewOpt(base64.StdEncoding.EncodeToString(v.Bytes)),
+				Filename: param.NewOpt(v.Filename),
+			}), nil
+		}
+	}
+	return openai.ChatCompletionContentPartUnionParam{}, unsupportedContentPart("chat", part)
 }
 
-func choiceToToolCalls(ctx context.Context, tools []*tools.Tool, choices []openai.ChatCompletionChoice) (*blades.ModelResponse, error) {
-	msg := &blades.Message{
-		Role:   blades.RoleTool,
-		Status: blades.StatusCompleted,
-	}
-	for _, choice := range choices {
-		if choice.Message.Content != "" {
-			msg.Parts = append(msg.Parts, blades.TextPart{Text: choice.Message.Content})
-		}
-		if len(choice.Message.ToolCalls) > 0 {
-			for _, call := range choice.Message.ToolCalls {
-				msg.Role = blades.RoleTool
-				msg.Parts = append(msg.Parts, blades.NewToolPart(call.ID, call.Function.Name, call.Function.Arguments))
-			}
-		}
-	}
-	return &blades.ModelResponse{
-		Message: msg,
-	}, nil
-}
-
-// choiceToResponse converts a non-streaming choice to a ModelResponse.
-func choiceToResponse(ctx context.Context, params openai.ChatCompletionNewParams, cc *openai.ChatCompletion) (*blades.ModelResponse, error) {
-	message := blades.NewAssistantMessage(blades.StatusCompleted)
-	message.TokenUsage = blades.TokenUsage{
-		InputTokens:  cc.Usage.PromptTokens,
-		OutputTokens: cc.Usage.CompletionTokens,
-		TotalTokens:  cc.Usage.TotalTokens,
+// choiceToResponse converts a non-streaming response to a model.Response.
+func choiceToResponse(cc *openai.ChatCompletion, repairer jsonrepair.Repairer) (*model.Response, error) {
+	resp := &model.Response{
+		Message: &model.Message{Role: model.RoleAssistant},
+		Usage:   completionUsageToModel(cc.Usage),
 	}
 	for _, choice := range cc.Choices {
+		resp.StopReason = mapOpenAIStopReason(choice.FinishReason)
 		if choice.Message.Content != "" {
-			message.Parts = append(message.Parts, blades.TextPart{Text: choice.Message.Content})
+			resp.Message.Parts = append(resp.Message.Parts, content.Text{Text: choice.Message.Content})
 		}
 		if choice.Message.Audio.Data != "" {
 			bytes, err := base64.StdEncoding.DecodeString(choice.Message.Audio.Data)
 			if err != nil {
 				return nil, err
 			}
-			message.Parts = append(message.Parts, blades.DataPart{Bytes: bytes})
-		}
-		if choice.Message.Refusal != "" {
-			// TODO: map refusal codes to specific error types
-		}
-		if choice.FinishReason != "" {
-			message.FinishReason = choice.FinishReason
+			resp.Message.Parts = append(resp.Message.Parts, content.DataPart{Bytes: bytes})
 		}
 		for _, call := range choice.Message.ToolCalls {
-			message.Role = blades.RoleTool
-			message.Parts = append(message.Parts, blades.NewToolPart(call.ID, call.Function.Name, call.Function.Arguments))
+			if call.Function.Name == "" {
+				continue
+			}
+			input, err := normalizeToolInputJSON([]byte(call.Function.Arguments), repairer)
+			if err != nil {
+				return nil, fmt.Errorf("openai/chat: invalid tool input JSON for tool %q (%s): %w", call.Function.Name, call.ID, err)
+			}
+			resp.Message.Parts = append(resp.Message.Parts, content.ToolUse{
+				ID:    call.ID,
+				Name:  call.Function.Name,
+				Input: json.RawMessage(input),
+			})
 		}
 	}
-	return &blades.ModelResponse{Message: message}, nil
+	if resp.StopReason == "" {
+		resp.StopReason = model.StopEnd
+	}
+	return resp, nil
 }
 
-// chunkChoiceToResponse converts a streaming chunk choice to a ModelResponse.
-func chunkChoiceToResponse(ctx context.Context, choices []openai.ChatCompletionChunkChoice) (*blades.ModelResponse, error) {
-	message := blades.NewAssistantMessage(blades.StatusIncomplete)
-	for _, choice := range choices {
-		if choice.Delta.Content != "" {
-			message.Parts = append(message.Parts, blades.TextPart{Text: choice.Delta.Content})
+type chatStreamAccumulator struct {
+	sdk              openai.ChatCompletionAccumulator
+	emittedToolCalls map[chatToolCallKey]struct{}
+	repairer         jsonrepair.Repairer
+}
+
+type chatToolCallKey struct {
+	choiceIndex int64
+	toolIndex   int
+}
+
+func newChatStreamAccumulator(repairer jsonrepair.Repairer) *chatStreamAccumulator {
+	return &chatStreamAccumulator{
+		emittedToolCalls: make(map[chatToolCallKey]struct{}),
+		repairer:         repairer,
+	}
+}
+
+func (a *chatStreamAccumulator) addChunk(chunk openai.ChatCompletionChunk) (*model.Chunk, error) {
+	if !a.sdk.AddChunk(chunk) {
+		return nil, errors.New("openai/chat: could not accumulate stream chunk")
+	}
+
+	converted := chunkToModelChunk(chunk)
+	for _, choice := range chunk.Choices {
+		if mapOpenAIStopReason(choice.FinishReason) != model.StopToolUse {
+			continue
 		}
-		if choice.Delta.Refusal != "" {
-			// TODO: map refusal codes to specific error types
+		parts, err := a.toolParts(choice.Index)
+		if err != nil {
+			return nil, err
+		}
+		converted.Parts = append(converted.Parts, parts...)
+	}
+	return converted, nil
+}
+
+func (a *chatStreamAccumulator) toolParts(choiceIndex int64) ([]content.Part, error) {
+	if choiceIndex < 0 || int(choiceIndex) >= len(a.sdk.Choices) {
+		return nil, nil
+	}
+	choice := a.sdk.Choices[choiceIndex]
+	parts := make([]content.Part, 0, len(choice.Message.ToolCalls))
+	for i, call := range choice.Message.ToolCalls {
+		key := chatToolCallKey{choiceIndex: choiceIndex, toolIndex: i}
+		if _, ok := a.emittedToolCalls[key]; ok {
+			continue
+		}
+		if call.Function.Name == "" {
+			continue
+		}
+		input, err := normalizeToolInputJSON([]byte(call.Function.Arguments), a.repairer)
+		if err != nil {
+			return nil, fmt.Errorf("openai/chat: invalid tool input JSON for tool %q (%s): %w", call.Function.Name, call.ID, err)
+		}
+		parts = append(parts, content.ToolUse{
+			ID:    call.ID,
+			Name:  call.Function.Name,
+			Input: json.RawMessage(input),
+		})
+		a.emittedToolCalls[key] = struct{}{}
+	}
+	return parts, nil
+}
+
+func chunkToModelChunk(chunk openai.ChatCompletionChunk) *model.Chunk {
+	converted := &model.Chunk{}
+	usage := completionUsageToModel(chunk.Usage)
+	if usage.TotalInputTokens != 0 || usage.TotalOutputTokens != 0 || usage.TotalTokens != 0 || len(usage.Raw) > 0 {
+		converted.Usage = &usage
+	}
+	for _, choice := range chunk.Choices {
+		if reasoningContent := reasoningContentFromDelta(choice.Delta); reasoningContent != "" {
+			converted.Parts = append(converted.Parts, content.Thinking{Text: reasoningContent})
+		}
+		if choice.Delta.Content != "" {
+			converted.Parts = append(converted.Parts, content.Text{Text: choice.Delta.Content})
 		}
 		if choice.FinishReason != "" {
-			message.FinishReason = choice.FinishReason
-		}
-		for _, call := range choice.Delta.ToolCalls {
-			message.Role = blades.RoleTool
-			message.Parts = append(message.Parts, blades.NewToolPart(call.ID, call.Function.Name, call.Function.Arguments))
+			converted.StopReason = mapOpenAIStopReason(choice.FinishReason)
 		}
 	}
-	return &blades.ModelResponse{Message: message}, nil
+	return converted
+}
+
+func reasoningContentFromDelta(delta openai.ChatCompletionChunkChoiceDelta) string {
+	for _, name := range []string{"reasoning_content", "reasoning"} {
+		field, ok := delta.JSON.ExtraFields[name]
+		if !ok || field.Raw() == "" {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal([]byte(field.Raw()), &text); err == nil && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func mapOpenAIStopReason(reason string) model.StopReason {
+	switch reason {
+	case "tool_calls", "function_call":
+		return model.StopToolUse
+	case "length":
+		return model.StopMaxTokens
+	case "content_filter":
+		return model.StopSafety
+	default:
+		return model.StopEnd
+	}
+}
+
+func textFromParts(parts []content.Part) string {
+	var b strings.Builder
+	for _, part := range parts {
+		switch v := part.(type) {
+		case content.Text:
+			b.WriteString(v.Text)
+		}
+	}
+	return b.String()
+}
+
+func mimeKind(mime string) string {
+	if i := strings.IndexByte(mime, '/'); i > 0 {
+		return mime[:i]
+	}
+	return mime
+}
+
+func mimeFormat(mime string) string {
+	if i := strings.IndexByte(mime, '/'); i >= 0 && i+1 < len(mime) {
+		return mime[i+1:]
+	}
+	return mime
 }

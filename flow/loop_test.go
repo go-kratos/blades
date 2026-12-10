@@ -3,242 +3,115 @@ package flow
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/go-kratos/blades"
-	"github.com/go-kratos/blades/tools"
+	"github.com/go-kratos/blades/content"
+	"github.com/go-kratos/blades/event"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// echoModel is a minimal ModelProvider that returns a fixed text message.
-type echoModel struct {
-	name string
-	text string
-}
-
-func (m *echoModel) Name() string { return m.name }
-
-func (m *echoModel) Generate(_ context.Context, _ *blades.ModelRequest) (*blades.ModelResponse, error) {
-	msg := blades.NewAssistantMessage(blades.StatusCompleted)
-	msg.Parts = append(msg.Parts, blades.TextPart{Text: m.text})
-	return &blades.ModelResponse{Message: msg}, nil
-}
-
-func (m *echoModel) NewStreaming(context.Context, *blades.ModelRequest) blades.Generator[*blades.ModelResponse, error] {
-	return nil
-}
-
-// exitOnNthAgent is a sub-agent that yields one message per Run call, setting
-// ActionLoopExit on the Nth call to simulate ExitTool being invoked by the LLM.
-type exitOnNthAgent struct {
-	target   int
-	calls    int
-	escalate bool
-}
-
-func (a *exitOnNthAgent) Name() string        { return "exit-on-nth" }
-func (a *exitOnNthAgent) Description() string { return "" }
-
-func (a *exitOnNthAgent) Run(_ context.Context, _ *blades.Invocation) blades.Generator[*blades.Message, error] {
-	return func(yield func(*blades.Message, error) bool) {
-		a.calls++
-		msg := blades.NewAssistantMessage(blades.StatusCompleted)
-		msg.Parts = append(msg.Parts, blades.TextPart{Text: "output"})
-		if a.calls >= a.target {
-			msg.Actions = map[string]any{
-				tools.ActionLoopExit: a.escalate,
-			}
-		}
-		yield(msg, nil)
-	}
-}
-
-func newEchoAgent(t *testing.T, name, text string) blades.Agent {
-	t.Helper()
-	a, err := blades.NewAgent(name, blades.WithModel(&echoModel{name: name, text: text}))
-	if err != nil {
-		t.Fatalf("create agent %q: %v", name, err)
-	}
-	return a
-}
-
-// drainLoop collects all yielded messages and the final error from a loopAgent.
-func drainLoop(ctx context.Context, loop blades.Agent, msg *blades.Message) ([]*blades.Message, error) {
-	inv := &blades.Invocation{Message: msg}
-	var msgs []*blades.Message
-	var finalErr error
-	for m, err := range loop.Run(ctx, inv) {
-		if err != nil {
-			finalErr = err
-			break
-		}
-		if m != nil {
-			msgs = append(msgs, m)
-		}
-	}
-	return msgs, finalErr
-}
-
-// --- LoopState unit tests ---
-
-func TestLoopState_ExitSignal(t *testing.T) {
+func TestLoopAgentBridgesEachSubAgentOutput(t *testing.T) {
 	t.Parallel()
-	var capturedOutput *blades.Message
-	exiter := &exitOnNthAgent{target: 1}
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 5,
-		SubAgents:     []blades.Agent{exiter},
+
+	first := &recordingAgent{
+		name: "first",
+		respond: func(input string) event.TurnEnd {
+			return event.TurnEnd{Parts: []content.Part{content.Text{Text: input + " -> first"}}}
+		},
+	}
+	second := &recordingAgent{
+		name: "second",
+		respond: func(input string) event.TurnEnd {
+			return event.TurnEnd{Parts: []content.Part{content.Text{Text: input + " -> second"}}}
+		},
+	}
+	agent := NewLoopAgent(LoopConfig{
+		Name:          "loop",
+		SubAgents:     []blades.Agent{first, second},
+		MaxIterations: 1,
+	})
+
+	outputs, err := agent.Run(context.Background(), promptInput([]content.Part{content.Text{Text: "start"}}))
+	require.NoError(t, err)
+	collectOutputs(outputs)
+
+	assert.Equal(t, []string{"start"}, first.Inputs())
+	assert.Equal(t, []string{"start -> first"}, second.Inputs())
+}
+
+func TestLoopAgentEvaluatesConditionAfterFinalEmptyOutput(t *testing.T) {
+	t.Parallel()
+
+	wantErr := errors.New("stop empty turn")
+	conditionCalled := false
+	agent := NewLoopAgent(LoopConfig{
+		Name: "loop",
+		SubAgents: []blades.Agent{&recordingAgent{
+			name: "empty",
+			respond: func(string) event.TurnEnd {
+				return event.TurnEnd{}
+			},
+		}},
+		MaxIterations: 1,
 		Condition: func(_ context.Context, state LoopState) (bool, error) {
-			capturedOutput = state.Output
-			return false, nil
+			conditionCalled = true
+			assert.Empty(t, state.LastOutput.Parts)
+			return false, wantErr
 		},
 	})
-	if _, err := drainLoop(context.Background(), loop, blades.UserMessage("go")); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if capturedOutput == nil {
-		t.Fatal("expected loop state to capture the last output message")
-	}
-	got, ok := capturedOutput.Actions[tools.ActionLoopExit]
-	if !ok {
-		t.Fatalf("expected output actions to include %q", tools.ActionLoopExit)
-	}
-	escalated, ok := got.(bool)
-	if !ok {
-		t.Fatalf("expected exit action to be bool, got %T", got)
-	}
-	if escalated {
-		t.Error("expected exit action to be false")
-	}
+
+	outputs, err := agent.Run(context.Background(), promptInput([]content.Part{content.Text{Text: "start"}}))
+	require.NoError(t, err)
+	items := collectOutputs(outputs)
+
+	require.True(t, conditionCalled)
+	require.Len(t, items, 3)
+	assert.IsType(t, event.TurnEnd{}, items[0])
+	assert.ErrorIs(t, items[1].(event.Error).Err, wantErr)
+	assert.IsType(t, event.Done{}, items[2])
 }
 
-// --- loopAgent integration tests ---
-
-func TestLoopAgent_MaxIterations(t *testing.T) {
-	t.Parallel()
-	a := newEchoAgent(t, "worker", "hello")
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 3,
-		SubAgents:     []blades.Agent{a},
-	})
-	msgs, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(msgs) != 3 {
-		t.Errorf("expected 3 messages (one per iteration), got %d", len(msgs))
-	}
+type recordingAgent struct {
+	name    string
+	respond func(string) event.TurnEnd
+	mu      sync.Mutex
+	inputs  []string
 }
 
-func TestLoopAgent_ExitSignal(t *testing.T) {
-	t.Parallel()
-	exiter := &exitOnNthAgent{target: 1}
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 10,
-		SubAgents:     []blades.Agent{exiter},
-	})
-	msgs, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (a *recordingAgent) Name() string        { return a.name }
+func (a *recordingAgent) Description() string { return "" }
+
+func (a *recordingAgent) Run(_ context.Context, input <-chan event.Input) (<-chan event.Output, error) {
+	var text string
+	for item := range input {
+		if prompt, ok := item.(event.Prompt); ok {
+			text += content.TextFromParts(prompt.Parts)
+		}
 	}
-	// ActionLoopExit set on first call → only 1 iteration → 1 message
-	if len(msgs) != 1 {
-		t.Errorf("expected 1 message (stopped after first iteration), got %d", len(msgs))
-	}
+	a.mu.Lock()
+	a.inputs = append(a.inputs, text)
+	a.mu.Unlock()
+
+	output := make(chan event.Output, 2)
+	output <- a.respond(text)
+	output <- event.Done{}
+	close(output)
+	return output, nil
 }
 
-func TestLoopAgent_ExitSignal_FromEarlierSubAgent(t *testing.T) {
-	t.Parallel()
-	exiter := &exitOnNthAgent{target: 1}
-	a := newEchoAgent(t, "worker", "hello")
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 10,
-		SubAgents:     []blades.Agent{exiter, a},
-	})
-	msgs, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(msgs) != 2 {
-		t.Errorf("expected 2 messages from one iteration, got %d", len(msgs))
-	}
+func (a *recordingAgent) Inputs() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.inputs...)
 }
 
-func TestLoopAgent_ExitSignal_Escalate_NoCondition(t *testing.T) {
-	t.Parallel()
-	// Without a Condition, ExitTool with Escalate=true should yield ErrLoopEscalated.
-	exiter := &exitOnNthAgent{target: 1, escalate: true}
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 5,
-		SubAgents:     []blades.Agent{exiter},
-	})
-	_, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if !errors.Is(err, blades.ErrLoopEscalated) {
-		t.Errorf("expected ErrLoopEscalated, got %v", err)
+func collectOutputs(output <-chan event.Output) []event.Output {
+	var items []event.Output
+	for item := range output {
+		items = append(items, item)
 	}
-}
-
-func TestLoopAgent_ExitSignal_Escalate_FromEarlierSubAgent(t *testing.T) {
-	t.Parallel()
-	exiter := &exitOnNthAgent{target: 1, escalate: true}
-	a := newEchoAgent(t, "worker", "hello")
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 5,
-		SubAgents:     []blades.Agent{exiter, a},
-	})
-	msgs, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if !errors.Is(err, blades.ErrLoopEscalated) {
-		t.Fatalf("expected ErrLoopEscalated, got %v", err)
-	}
-	if len(msgs) != 2 {
-		t.Errorf("expected 2 messages from one iteration before escalation, got %d", len(msgs))
-	}
-}
-
-func TestLoopAgent_ExitSignal_Escalate(t *testing.T) {
-	t.Parallel()
-	// With a Condition, escalation is expressed by returning ErrLoopEscalated directly.
-	a := newEchoAgent(t, "worker", "output")
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: 5,
-		SubAgents:     []blades.Agent{a},
-		Condition: func(_ context.Context, state LoopState) (bool, error) {
-			if state.Iteration == 0 {
-				return false, blades.ErrLoopEscalated
-			}
-			return true, nil
-		},
-	})
-	_, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if !errors.Is(err, blades.ErrLoopEscalated) {
-		t.Errorf("expected ErrLoopEscalated, got %v", err)
-	}
-}
-
-func TestLoopAgent_Condition_Overrides_ExitTool(t *testing.T) {
-	t.Parallel()
-	// ExitTool fires on iteration 0, but Condition always returns true (continue).
-	exiter := &exitOnNthAgent{target: 1}
-	const maxIter = 3
-	loop := NewLoopAgent(LoopConfig{
-		Name:          "test",
-		MaxIterations: maxIter,
-		SubAgents:     []blades.Agent{exiter},
-		Condition: func(_ context.Context, _ LoopState) (bool, error) {
-			return true, nil // always continue, overriding ExitTool
-		},
-	})
-	msgs, err := drainLoop(context.Background(), loop, blades.UserMessage("go"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(msgs) != maxIter {
-		t.Errorf("expected %d messages (condition forced all iterations), got %d", maxIter, len(msgs))
-	}
+	return items
 }
