@@ -448,7 +448,14 @@ func (m *responseModel) toResponseInputItemsWithAnchors(
 		var userParts []content.Part
 		for _, part := range msg.Parts {
 			if result, ok := part.(content.ToolResult); ok {
-				items = append(items, responses.ResponseInputItemParamOfFunctionCallOutput(result.ID, textFromParts(result.Parts)))
+				items = append(items, responses.ResponseInputItemUnionParam{
+					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+						CallID: param.NewOpt(result.ID),
+						Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
+							OfString: param.NewOpt(textFromParts(result.Parts)),
+						},
+					},
+				})
 				continue
 			}
 			userParts = append(userParts, part)
@@ -481,45 +488,9 @@ func (m *responseModel) toResponseInputItemsWithAnchors(
 	return items, nil
 }
 
-type responseDeveloperNoticeItem struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type responseAdditionalToolsItem struct {
-	Role  string                     `json:"role"`
-	Type  string                     `json:"type"`
-	Tools []responses.ToolUnionParam `json:"tools"`
-}
-
 type responseToolSearchArguments struct {
 	Query string `json:"query"`
 	Limit int    `json:"limit"`
-}
-
-type responseToolSearchCallItem struct {
-	Type      string                      `json:"type"`
-	CallID    string                      `json:"call_id"`
-	Execution string                      `json:"execution"`
-	Status    string                      `json:"status"`
-	Arguments responseToolSearchArguments `json:"arguments"`
-}
-
-type responseDeferredFunctionTool struct {
-	Type         string         `json:"type"`
-	Name         string         `json:"name"`
-	Description  string         `json:"description,omitempty"`
-	Parameters   map[string]any `json:"parameters"`
-	Strict       bool           `json:"strict"`
-	DeferLoading bool           `json:"defer_loading"`
-}
-
-type responseToolSearchOutputItem struct {
-	Type      string                         `json:"type"`
-	CallID    string                         `json:"call_id"`
-	Execution string                         `json:"execution"`
-	Status    string                         `json:"status"`
-	Tools     []responseDeferredFunctionTool `json:"tools"`
 }
 
 func buildResponseInlineToolItems(
@@ -535,20 +506,24 @@ func buildResponseInlineToolItems(
 			}
 			callID := sanitizeToolSearchCallID(anchor.AfterToolCallID)
 			names := make([]string, 0, len(anchor.Tools))
-			deferredTools := make([]responseDeferredFunctionTool, 0, len(anchor.Tools))
+			deferredTools := make([]responses.ResponseToolSearchOutputItemParamToolUnion, 0, len(anchor.Tools))
 			for _, spec := range anchor.Tools {
 				names = append(names, spec.Name)
 				schema := map[string]any{}
 				if spec.InputSchema != nil {
 					schema = schemaToMap(spec.InputSchema)
 				}
-				deferredTools = append(deferredTools, responseDeferredFunctionTool{
-					Type:         "function",
+				fn := &responses.FunctionToolParam{
 					Name:         spec.Name,
-					Description:  spec.Description,
 					Parameters:   schema,
-					Strict:       false,
-					DeferLoading: true,
+					Strict:       param.NewOpt(false),
+					DeferLoading: param.NewOpt(true),
+				}
+				if spec.Description != "" {
+					fn.Description = param.NewOpt(spec.Description)
+				}
+				deferredTools = append(deferredTools, responses.ResponseToolSearchOutputItemParamToolUnion{
+					OfFunction: fn,
 				})
 			}
 			query := ""
@@ -559,23 +534,25 @@ func buildResponseInlineToolItems(
 				query += name
 			}
 			items = append(items,
-				param.Override[responses.ResponseInputItemUnionParam](responseToolSearchCallItem{
-					Type:      "tool_search_call",
-					CallID:    callID,
-					Execution: "client",
-					Status:    "completed",
-					Arguments: responseToolSearchArguments{
-						Query: query,
-						Limit: len(anchor.Tools),
+				responses.ResponseInputItemUnionParam{
+					OfToolSearchCall: &responses.ResponseInputItemToolSearchCallParam{
+						CallID:    param.NewOpt(callID),
+						Execution: "client",
+						Status:    "completed",
+						Arguments: responseToolSearchArguments{
+							Query: query,
+							Limit: len(anchor.Tools),
+						},
 					},
-				}),
-				param.Override[responses.ResponseInputItemUnionParam](responseToolSearchOutputItem{
-					Type:      "tool_search_output",
-					CallID:    callID,
-					Execution: "client",
-					Status:    "completed",
-					Tools:     deferredTools,
-				}),
+				},
+				responses.ResponseInputItemUnionParam{
+					OfToolSearchOutput: &responses.ResponseToolSearchOutputItemParam{
+						CallID:    param.NewOpt(callID),
+						Execution: responses.ResponseToolSearchOutputItemParamExecutionClient,
+						Status:    responses.ResponseToolSearchOutputItemParamStatusCompleted,
+						Tools:     deferredTools,
+					},
+				},
 			)
 		}
 		return items, nil
@@ -588,16 +565,14 @@ func buildResponseInlineToolItems(
 	}
 	var items []responses.ResponseInputItemUnionParam
 	if header := formatInlineNotice(notice, instructions...); header != "" {
-		items = append(items, param.Override[responses.ResponseInputItemUnionParam](responseDeveloperNoticeItem{
-			Role:    "developer",
-			Content: header,
-		}))
+		items = append(items, responses.ResponseInputItemUnionParam{
+			OfMessage: &responses.EasyInputMessageParam{
+				Role:    responses.EasyInputMessageRoleDeveloper,
+				Content: responses.EasyInputMessageContentUnionParam{OfString: param.NewOpt(header)},
+			},
+		})
 	}
-	items = append(items, param.Override[responses.ResponseInputItemUnionParam](responseAdditionalToolsItem{
-		Role:  "developer",
-		Type:  "additional_tools",
-		Tools: converted,
-	}))
+	items = append(items, responses.ResponseInputItemParamOfAdditionalTools(converted))
 	return items, nil
 }
 
@@ -742,7 +717,7 @@ func responseOutputToParts(items []responses.ResponseOutputItemUnion, repairer j
 			if item.Name == "" {
 				continue
 			}
-			input, err := normalizeToolInputJSON([]byte(item.Arguments), repairer)
+			input, err := normalizeToolInputJSON([]byte(item.Arguments.OfString), repairer)
 			if err != nil {
 				return nil, fmt.Errorf("openai/response: invalid tool input JSON for tool %q (%s): %w", item.Name, item.CallID, err)
 			}
@@ -803,7 +778,7 @@ func responseStreamEventToChunk(event responses.ResponseStreamEventUnion, seenTo
 		if _, ok := seenToolCall[id]; ok {
 			return nil, nil
 		}
-		input, err := normalizeToolInputJSON([]byte(event.Item.Arguments), repairer)
+		input, err := normalizeToolInputJSON([]byte(event.Item.Arguments.OfString), repairer)
 		if err != nil {
 			return nil, fmt.Errorf("openai/response: invalid tool input JSON for tool %q (%s): %w", event.Item.Name, id, err)
 		}

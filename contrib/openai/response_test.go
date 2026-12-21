@@ -142,7 +142,7 @@ func TestResponseToModelResponseReturnsTextAndToolUses(t *testing.T) {
 				Type:      "function_call",
 				CallID:    "call_1",
 				Name:      "lookup",
-				Arguments: `{"q":"blades"}`,
+				Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":"blades"}`},
 			},
 		},
 	}, nil)
@@ -331,7 +331,6 @@ func TestResponseStreamEventToChunk(t *testing.T) {
 	chunk, err = responseStreamEventToChunk(responses.ResponseStreamEventUnion{
 		Type:      "response.function_call_arguments.done",
 		ItemID:    "item_1",
-		Name:      "lookup",
 		Arguments: `{"q":"blades"}`,
 	}, seen, nil)
 	if err != nil {
@@ -348,7 +347,7 @@ func TestResponseStreamEventToChunk(t *testing.T) {
 			Type:      "function_call",
 			CallID:    "call_1",
 			Name:      "lookup",
-			Arguments: `{"q":"blades"}`,
+			Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":"blades"}`},
 		},
 	}, seen, nil)
 	if err != nil {
@@ -372,7 +371,7 @@ func TestResponseStreamEventToChunk(t *testing.T) {
 			Type:      "function_call",
 			CallID:    "call_1",
 			Name:      "lookup",
-			Arguments: `{"q":"blades"}`,
+			Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":"blades"}`},
 		},
 	}, seen, nil)
 	if err != nil {
@@ -417,7 +416,7 @@ func TestResponseStreamEventRepairsToolInputJSONByDefault(t *testing.T) {
 			Type:      "function_call",
 			CallID:    "call_1",
 			Name:      "lookup",
-			Arguments: `{"q":"blades"`,
+			Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":"blades"`},
 		},
 	}
 	seen := make(map[string]struct{})
@@ -449,7 +448,7 @@ func TestResponseStreamEventRejectsInvalidToolInputJSONWhenRepairDisabled(t *tes
 			Type:      "function_call",
 			CallID:    "call_1",
 			Name:      "lookup",
-			Arguments: `{"q":"blades"`,
+			Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":"blades"`},
 		},
 	}, seen, provider.config.ToolInputJSONRepairer)
 	if err == nil {
@@ -468,7 +467,7 @@ func responseWithToolArguments(arguments string) *responses.Response {
 				Type:      "function_call",
 				CallID:    "call_1",
 				Name:      "lookup",
-				Arguments: arguments,
+				Arguments: responses.ResponseOutputItemUnionArguments{OfString: arguments},
 			},
 		},
 	}
