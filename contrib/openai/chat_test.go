@@ -22,10 +22,19 @@ func (f httpClientFunc) Do(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func mustNewChat(t *testing.T, modelName string, opts ...ChatOption) model.Provider {
+	t.Helper()
+	p, err := NewChat(modelName, opts...)
+	if err != nil {
+		t.Fatalf("NewChat returned error: %v", err)
+	}
+	return p
+}
+
 func TestChatToolInputJSONRepairConfiguration(t *testing.T) {
 	t.Parallel()
 
-	defaultProvider := NewChat("gpt-test", WithAPIKey("test-key")).(*chatModel)
+	defaultProvider := mustNewChat(t, "gpt-test", WithAPIKey("test-key")).(*chatModel)
 	if defaultProvider.config.ToolInputJSONRepairer == nil {
 		t.Fatal("default tool input JSON repairer is nil")
 	}
@@ -33,7 +42,8 @@ func TestChatToolInputJSONRepairConfiguration(t *testing.T) {
 		t.Fatalf("default tool input JSON repairer type = %T, want *jsonrepair.PermissiveEngine", defaultProvider.config.ToolInputJSONRepairer)
 	}
 
-	strictProvider := NewChat(
+	strictProvider := mustNewChat(
+		t,
 		"gpt-test",
 		WithAPIKey("test-key"),
 		WithToolInputJSONRepairer(nil),
@@ -113,7 +123,7 @@ func TestToChatCompletionParamsPreservesToolMessageTextParts(t *testing.T) {
 func TestToChatCompletionParamsParallelToolCalls(t *testing.T) {
 	t.Parallel()
 
-	provider := NewChat("gpt-test", WithParallelToolCalls(false)).(*chatModel)
+	provider := mustNewChat(t, "gpt-test", WithParallelToolCalls(false)).(*chatModel)
 	params, err := provider.toChatCompletionParams(false, &model.Request{})
 	if err != nil {
 		t.Fatalf("toChatCompletionParams returned error: %v", err)
@@ -131,7 +141,7 @@ func TestToChatCompletionParamsParallelToolCalls(t *testing.T) {
 func TestToChatCompletionParamsParallelToolCallsRequestOverridesDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := NewChat("gpt-test", WithParallelToolCalls(false)).(*chatModel)
+	provider := mustNewChat(t, "gpt-test", WithParallelToolCalls(false)).(*chatModel)
 	params, err := provider.toChatCompletionParams(false, &model.Request{
 		Options: []model.Option{model.ParallelToolCalls{Enabled: true}},
 	})
@@ -192,7 +202,7 @@ func TestChoiceToResponseReturnsToolUses(t *testing.T) {
 func TestChoiceToResponseRepairsToolInputJSONByDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := NewChat("gpt-test", WithAPIKey("test-key")).(*chatModel)
+	provider := mustNewChat(t, "gpt-test", WithAPIKey("test-key")).(*chatModel)
 	response, err := choiceToResponse(
 		chatCompletionWithToolArguments(`{"city":"Paris"`),
 		provider.config.ToolInputJSONRepairer,
@@ -330,7 +340,8 @@ func TestChatStreamAccumulatorEmitsToolUsesAfterDeltasComplete(t *testing.T) {
 func TestChatStreamAccumulatorRejectsInvalidFinalToolInputJSON(t *testing.T) {
 	t.Parallel()
 
-	provider := NewChat(
+	provider := mustNewChat(
+		t,
 		"gpt-test",
 		WithAPIKey("test-key"),
 		WithToolInputJSONRepairer(nil),
@@ -405,7 +416,7 @@ func TestChatStreamAccumulatorRejectsInvalidFinalToolInputJSON(t *testing.T) {
 func TestChatStreamAccumulatorRepairsFinalToolInputJSONByDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := NewChat("gpt-test", WithAPIKey("test-key")).(*chatModel)
+	provider := mustNewChat(t, "gpt-test", WithAPIKey("test-key")).(*chatModel)
 	accumulator := newChatStreamAccumulator(provider.config.ToolInputJSONRepairer)
 	chunk, err := accumulator.addChunk(openaisdk.ChatCompletionChunk{
 		ID: "chatcmpl_1",
@@ -561,7 +572,8 @@ data: [DONE]
 		}, nil
 	})
 
-	provider := NewChat(
+	provider := mustNewChat(
+		t,
 		"deepseek-v4-pro",
 		WithBaseURL("https://example.test/v1"),
 		WithAPIKey("test-key"),

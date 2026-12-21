@@ -5,7 +5,7 @@ This package adapts OpenAI-compatible chat, responses, image, and audio APIs to 
 ## Chat
 
 ```go
-provider := openai.NewChat("gpt-5",
+provider, err := openai.NewChat("gpt-5",
     openai.WithAPIKey(os.Getenv("OPENAI_API_KEY")),
     openai.WithParallelToolCalls(true),
 )
@@ -52,7 +52,7 @@ type videoURLPart struct {
 
 func (videoURLPart) ContentKind() content.Kind { return "example.video_url" }
 
-provider := openai.NewChat("compatible-model",
+provider, err := openai.NewChat("compatible-model",
     openai.WithContentPartEncoders(openai.ChatContentPartEncoderFunc(
         func(part content.Part) (openaisdk.ChatCompletionContentPartUnionParam, bool, error) {
             video, ok := part.(videoURLPart)
@@ -84,7 +84,7 @@ provides the equivalent `WithResponsesContentPartEncoders` option.
 Chat tool-call arguments are syntax-checked and semantically repaired by default after all argument deltas have been accumulated. The default `jsonrepair.PermissiveEngine` can normalize or discard malformed syntax, while valid JSON remains byte-for-byte unchanged. Disable receive-side repair to retain strict rejection:
 
 ```go
-provider := openai.NewChat("gpt-5",
+provider, err := openai.NewChat("gpt-5",
     openai.WithToolInputJSONRepairer(nil),
 )
 ```
@@ -94,7 +94,7 @@ Use `WithToolInputJSONRepairer` to supply a custom [`jsonrepair.Repairer`](../..
 ## Responses
 
 ```go
-provider := openai.NewResponses("gpt-5",
+provider, err := openai.NewResponses("gpt-5",
     openai.WithResponsesAPIKey(os.Getenv("OPENAI_API_KEY")),
     openai.WithResponsesParallelToolCalls(true),
 )
@@ -107,7 +107,7 @@ resp, err := provider.Generate(ctx, req)
 Responses function-call arguments use the same default-on repair behavior. The Responses API has a prefixed opt-out because its option type is separate:
 
 ```go
-provider := openai.NewResponses("gpt-5",
+provider, err := openai.NewResponses("gpt-5",
     openai.WithResponsesToolInputJSONRepairer(nil),
 )
 ```
@@ -123,14 +123,14 @@ Each `NewChat` and `NewResponses` provider instance owns an isolated `github.com
 - `model.FeatureInlineToolsSearch` (`"InlineToolsSearch"`, Responses only): declares anchored tools inline via synthetic client `tool_search_call` / `tool_search_output` items (`defer_loading: true`). Takes precedence over `FeatureInlineTools` when both are enabled.
 
 ```go
-responsesProvider := openai.NewResponses("gpt-5",
+responsesProvider, err := openai.NewResponses("gpt-5",
     openai.WithResponsesFeatures(map[string]bool{
         model.FeaturePromptCache: true,
         model.FeatureInlineTools: true,
     }),
 )
 
-chatProvider := openai.NewChat("deepseek-chat",
+chatProvider, err := openai.NewChat("deepseek-chat",
     openai.WithChatFeatureGates("PromptCache=true,InlineTools=true"),
 )
 ```

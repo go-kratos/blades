@@ -52,9 +52,12 @@ import (
 )
 
 func main() {
-    provider := openai.NewChat("gpt-5",
+    provider, err := openai.NewChat("gpt-5",
         openai.WithAPIKey(os.Getenv("OPENAI_API_KEY")),
     )
+    if err != nil {
+        log.Fatal(err)
+    }
 
     agent, err := blades.NewAgent(
         "assistant",
@@ -125,7 +128,7 @@ type Provider interface {
 Provider options stay in the matching contrib module:
 
 ```go
-provider := openai.NewChat("gpt-5",
+provider, err := openai.NewChat("gpt-5",
     openai.WithAPIKey(os.Getenv("OPENAI_API_KEY")),
     openai.WithParallelToolCalls(true),
 )

@@ -43,11 +43,7 @@ type ChatConfig struct {
 	ToolInputJSONRepairer jsonrepair.Repairer
 	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
 	FeatureRegistry *feature.Registry
-	// Features sets initial feature gate states by name (all gates default to false).
-	Features map[string]bool
-	// FeatureGates sets initial feature gate states from a "Name=true,Other=false" expression.
-	FeatureGates string
-	featureSteps []featureStep
+	featureSteps    []featureStep
 }
 
 // ChatOption configures an OpenAI chat model provider.
@@ -138,7 +134,7 @@ func WithChatFeatureRegistry(reg *feature.Registry) ChatOption {
 
 // NewChat constructs an OpenAI chat provider. The API key is read
 // from the SDK default environment variables unless WithAPIKey is used.
-func NewChat(modelName string, opts ...ChatOption) model.Provider {
+func NewChat(modelName string, opts ...ChatOption) (model.Provider, error) {
 	config := ChatConfig{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
@@ -159,18 +155,10 @@ func NewChat(modelName string, opts ...ChatOption) model.Provider {
 		Stage:       feature.StageAlpha,
 		Description: "Declare anchored tools inline by appending <tools_added> blocks to anchored tool messages",
 	})
-	var featureErr error
-	if len(config.Features) > 0 {
-		featureErr = model.ApplyFeatures(reg, config.Features)
-	}
-	if featureErr == nil && config.FeatureGates != "" {
-		featureErr = model.ApplyFeatureGates(reg, config.FeatureGates)
-	}
 	for _, step := range config.featureSteps {
-		if featureErr != nil {
-			break
+		if err := step(reg); err != nil {
+			return nil, err
 		}
-		featureErr = step(reg)
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -186,8 +174,7 @@ func NewChat(modelName string, opts ...ChatOption) model.Provider {
 		features:        reg,
 		featPromptCache: featPromptCache,
 		featInlineTools: featInlineTools,
-		featureErr:      featureErr,
-	}
+	}, nil
 }
 
 // chatModel implements model.Provider for OpenAI-compatible chat models.
@@ -198,7 +185,6 @@ type chatModel struct {
 	features        *feature.Registry
 	featPromptCache *feature.Feature
 	featInlineTools *feature.Feature
-	featureErr      error
 }
 
 var _ model.Provider = (*chatModel)(nil)
@@ -263,9 +249,6 @@ func (m *chatModel) inlineToolsEnabled() bool {
 
 // toChatCompletionParams converts a generic model request into OpenAI params.
 func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request) (openai.ChatCompletionNewParams, error) {
-	if m.featureErr != nil {
-		return openai.ChatCompletionNewParams{}, m.featureErr
-	}
 	if req == nil {
 		return openai.ChatCompletionNewParams{}, ErrChatRequestNil
 	}

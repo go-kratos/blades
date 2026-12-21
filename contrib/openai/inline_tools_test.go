@@ -160,7 +160,8 @@ func TestResponsesFeatureGatesOffLeavesWireUntouched(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newResponsesWireServer(t)
-	provider := NewResponses(
+	provider := mustNewResponses(
+		t,
 		"gpt-test",
 		WithResponsesBaseURL(srv.URL),
 		WithResponsesAPIKey("test-key"),
@@ -206,7 +207,8 @@ func TestResponsesInlineToolsPreservesPrefixAndFallsBackOnCompaction(t *testing.
 	t.Parallel()
 
 	srv, cap := newResponsesWireServer(t)
-	provider := NewResponses(
+	provider := mustNewResponses(
+		t,
 		"gpt-test",
 		WithResponsesBaseURL(srv.URL),
 		WithResponsesAPIKey("test-key"),
@@ -350,7 +352,8 @@ func TestResponsesInlineToolsSearchEmitsSyntheticClientSearchPair(t *testing.T) 
 
 	srv, cap := newResponsesWireServer(t)
 	reg := feature.NewRegistry()
-	provider := NewResponses(
+	provider := mustNewResponses(
+		t,
 		"gpt-test",
 		WithResponsesBaseURL(srv.URL),
 		WithResponsesAPIKey("test-key"),
@@ -414,8 +417,9 @@ func TestChatInlineToolsAndPromptCacheWireFormat(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newChatWireServer(t)
-	offProvider := NewChat("deepseek-chat", WithBaseURL(srv.URL), WithAPIKey("test-key"))
-	onProvider := NewChat(
+	offProvider := mustNewChat(t, "deepseek-chat", WithBaseURL(srv.URL), WithAPIKey("test-key"))
+	onProvider := mustNewChat(
+		t,
 		"deepseek-chat",
 		WithBaseURL(srv.URL),
 		WithAPIKey("test-key"),
@@ -523,13 +527,11 @@ func TestChatInlineToolsAndPromptCacheWireFormat(t *testing.T) {
 func TestOpenAIMalformedFeatureGatesReturnError(t *testing.T) {
 	t.Parallel()
 
-	chat := NewChat("gpt-test", WithChatFeatureGates("InlineTools=bad"))
-	if _, err := chat.Generate(context.Background(), &model.Request{}); err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
+	if _, err := NewChat("gpt-test", WithChatFeatureGates("InlineTools=bad")); err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
 		t.Fatalf("expected chat invalid feature gate error, got %v", err)
 	}
 
-	resp := NewResponses("gpt-test", WithResponsesFeatureGates("broken"))
-	if _, err := resp.Generate(context.Background(), &model.Request{}); err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
+	if _, err := NewResponses("gpt-test", WithResponsesFeatureGates("broken")); err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
 		t.Fatalf("expected responses invalid feature gate error, got %v", err)
 	}
 }

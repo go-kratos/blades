@@ -43,11 +43,7 @@ type Config struct {
 	CacheControl bool
 	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
 	FeatureRegistry *feature.Registry
-	// Features sets initial feature gate states by name (all gates default to false).
-	Features map[string]bool
-	// FeatureGates sets initial feature gate states from a "Name=true,Other=false" expression.
-	FeatureGates string
-	featureSteps []featureStep
+	featureSteps    []featureStep
 }
 
 // ModelOption configures a Claude model provider.
@@ -143,7 +139,7 @@ func ensureFeature(reg *feature.Registry, spec model.FeatureSpec) *feature.Featu
 }
 
 // NewModel creates a Claude provider from model options.
-func NewModel(modelName string, opts ...ModelOption) model.Provider {
+func NewModel(modelName string, opts ...ModelOption) (model.Provider, error) {
 	config := Config{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
@@ -164,18 +160,10 @@ func NewModel(modelName string, opts ...ModelOption) model.Provider {
 		Stage:       feature.StageAlpha,
 		Description: "Declare anchored tools inline via inline-tools-2026-09-15 system tool_addition blocks",
 	})
-	var featureErr error
-	if len(config.Features) > 0 {
-		featureErr = model.ApplyFeatures(reg, config.Features)
-	}
-	if featureErr == nil && config.FeatureGates != "" {
-		featureErr = model.ApplyFeatureGates(reg, config.FeatureGates)
-	}
 	for _, step := range config.featureSteps {
-		if featureErr != nil {
-			break
+		if err := step(reg); err != nil {
+			return nil, err
 		}
-		featureErr = step(reg)
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -191,8 +179,7 @@ func NewModel(modelName string, opts ...ModelOption) model.Provider {
 		features:        reg,
 		featPromptCache: featPromptCache,
 		featInlineTools: featInlineTools,
-		featureErr:      featureErr,
-	}
+	}, nil
 }
 
 // Claude provides a unified interface for Claude API access.
@@ -203,7 +190,6 @@ type Claude struct {
 	features        *feature.Registry
 	featPromptCache *feature.Feature
 	featInlineTools *feature.Feature
-	featureErr      error
 }
 
 var _ model.Provider = (*Claude)(nil)
@@ -299,9 +285,6 @@ func (m *Claude) toClaudeParams(req *model.Request) (*anthropic.MessageNewParams
 }
 
 func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParams, []sdkoption.RequestOption, error) {
-	if m.featureErr != nil {
-		return nil, nil, m.featureErr
-	}
 	params := &anthropic.MessageNewParams{
 		Model: anthropic.Model(m.model),
 	}

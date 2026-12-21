@@ -251,15 +251,15 @@ Each constructor installs `jsonrepair.New()`, whose concrete type is
 `*jsonrepair.PermissiveEngine`. Passing nil preserves strict rejection:
 
 ```go
-anthropic.NewModel(modelName,
+provider, err := anthropic.NewModel(modelName,
     anthropic.WithToolInputJSONRepairer(nil),
 )
 
-openai.NewChat(modelName,
+provider, err = openai.NewChat(modelName,
     openai.WithToolInputJSONRepairer(nil),
 )
 
-openai.NewResponses(modelName,
+provider, err = openai.NewResponses(modelName,
     openai.WithResponsesToolInputJSONRepairer(nil),
 )
 ```

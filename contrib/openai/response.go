@@ -41,11 +41,7 @@ type ResponsesConfig struct {
 	ToolInputJSONRepairer jsonrepair.Repairer
 	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
 	FeatureRegistry *feature.Registry
-	// Features sets initial feature gate states by name (all gates default to false).
-	Features map[string]bool
-	// FeatureGates sets initial feature gate states from a "Name=true,Other=false" expression.
-	FeatureGates string
-	featureSteps []featureStep
+	featureSteps    []featureStep
 }
 
 // ResponsesOption configures an OpenAI Responses API model provider.
@@ -153,7 +149,7 @@ func WithResponsesFeatureRegistry(reg *feature.Registry) ResponsesOption {
 
 // NewResponses constructs an OpenAI Responses API provider. The API key is read
 // from the SDK default environment variables unless WithResponsesAPIKey is used.
-func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
+func NewResponses(modelName string, opts ...ResponsesOption) (model.Provider, error) {
 	config := ResponsesConfig{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
@@ -180,18 +176,10 @@ func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 		Stage:       feature.StageAlpha,
 		Description: "Declare anchored tools inline via synthetic client tool_search_call/tool_search_output items",
 	})
-	var featureErr error
-	if len(config.Features) > 0 {
-		featureErr = model.ApplyFeatures(reg, config.Features)
-	}
-	if featureErr == nil && config.FeatureGates != "" {
-		featureErr = model.ApplyFeatureGates(reg, config.FeatureGates)
-	}
 	for _, step := range config.featureSteps {
-		if featureErr != nil {
-			break
+		if err := step(reg); err != nil {
+			return nil, err
 		}
-		featureErr = step(reg)
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -208,8 +196,7 @@ func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 		featPromptCache:       featPromptCache,
 		featInlineTools:       featInlineTools,
 		featInlineToolsSearch: featInlineToolsSearch,
-		featureErr:            featureErr,
-	}
+	}, nil
 }
 
 // responseModel implements model.Provider for OpenAI Responses API models.
@@ -221,7 +208,6 @@ type responseModel struct {
 	featPromptCache       *feature.Feature
 	featInlineTools       *feature.Feature
 	featInlineToolsSearch *feature.Feature
-	featureErr            error
 }
 
 var _ model.Provider = (*responseModel)(nil)
@@ -291,9 +277,6 @@ func (m *responseModel) inlineToolsSearchEnabled() bool {
 
 // toResponseParams converts a generic model request into Responses API params.
 func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.ResponseNewParams, error) {
-	if m.featureErr != nil {
-		return responses.ResponseNewParams{}, m.featureErr
-	}
 	if req == nil {
 		return responses.ResponseNewParams{}, ErrResponseRequestNil
 	}

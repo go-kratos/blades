@@ -15,10 +15,19 @@ import (
 	"github.com/go-kratos/blades/model"
 )
 
+func mustNewModel(t *testing.T, modelName string, opts ...ModelOption) model.Provider {
+	t.Helper()
+	p, err := NewModel(modelName, opts...)
+	if err != nil {
+		t.Fatalf("NewModel returned error: %v", err)
+	}
+	return p
+}
+
 func TestToolInputJSONRepairConfiguration(t *testing.T) {
 	t.Parallel()
 
-	defaultProvider := NewModel("claude-test", WithAPIKey("test-key")).(*Claude)
+	defaultProvider := mustNewModel(t, "claude-test", WithAPIKey("test-key")).(*Claude)
 	if defaultProvider.config.ToolInputJSONRepairer == nil {
 		t.Fatal("default tool input JSON repairer is nil")
 	}
@@ -26,7 +35,8 @@ func TestToolInputJSONRepairConfiguration(t *testing.T) {
 		t.Fatalf("default tool input JSON repairer type = %T, want *jsonrepair.PermissiveEngine", defaultProvider.config.ToolInputJSONRepairer)
 	}
 
-	strictProvider := NewModel(
+	strictProvider := mustNewModel(
+		t,
 		"claude-test",
 		WithAPIKey("test-key"),
 		WithToolInputJSONRepairer(nil),
@@ -376,7 +386,7 @@ func TestToClaudeParamsImageParts(t *testing.T) {
 func TestToClaudeParamsParallelToolCalls(t *testing.T) {
 	t.Parallel()
 
-	provider := NewModel("claude-test", WithParallelToolCalls(false)).(*Claude)
+	provider := mustNewModel(t, "claude-test", WithParallelToolCalls(false)).(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{})
 	if err != nil {
 		t.Fatalf("toClaudeParams returned error: %v", err)
@@ -393,7 +403,7 @@ func TestToClaudeParamsParallelToolCalls(t *testing.T) {
 func TestToClaudeParamsParallelToolCallsRequestOverridesDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := NewModel("claude-test", WithParallelToolCalls(false)).(*Claude)
+	provider := mustNewModel(t, "claude-test", WithParallelToolCalls(false)).(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		Options: []model.Option{model.ParallelToolCalls{Enabled: true}},
 	})
@@ -595,7 +605,7 @@ func newTestProvider(t *testing.T, sse string, opts ...ModelOption) model.Provid
 	t.Cleanup(server.Close)
 
 	opts = append(opts, WithBaseURL(server.URL), WithAPIKey("test-key"))
-	return NewModel("claude-test", opts...)
+	return mustNewModel(t, "claude-test", opts...)
 }
 
 func writeSSEEvent(sb *strings.Builder, event string, data string) {
