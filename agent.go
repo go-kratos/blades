@@ -2,7 +2,6 @@ package blades
 
 import (
 	"context"
-	"maps"
 	"slices"
 
 	"github.com/go-kratos/blades/compact"
@@ -47,7 +46,6 @@ type llmAgent struct {
 	contextWindow  model.ContextWindow
 	tokenCounter   model.TokenCounter
 	policy         policy.Policy
-	featureGates   map[string]bool
 	features       model.Features
 	thinkingAsText bool
 }
@@ -73,7 +71,6 @@ func NewAgent(name string, opts ...AgentOption) (Agent, error) {
 }
 
 func (a *llmAgent) configurePlugins() error {
-	a.features = model.NewFeatures(a.featureGates, plugin.ToolNamespaceFeatureSpec)
 	compiled, err := plugin.CompileWithFeatures(a.plugins, a.features)
 	if err != nil {
 		return err
@@ -154,6 +151,5 @@ func (a *llmAgent) clone() *llmAgent {
 	fork.tools = slices.Clone(a.tools)
 	fork.plugins = slices.Clone(a.plugins)
 	fork.promptBuilders = slices.Clone(a.promptBuilders)
-	fork.featureGates = maps.Clone(a.featureGates)
 	return &fork
 }

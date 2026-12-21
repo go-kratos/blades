@@ -1,8 +1,6 @@
 package blades
 
 import (
-	"maps"
-
 	"github.com/go-kratos/blades/compact"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
@@ -53,13 +51,7 @@ func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 
 func WithFeatures(gates map[string]bool) AgentOption {
 	return func(a *llmAgent) {
-		if len(gates) == 0 {
-			return
-		}
-		if a.featureGates == nil {
-			a.featureGates = make(map[string]bool, len(gates))
-		}
-		maps.Copy(a.featureGates, gates)
+		a.features = model.NewFeatures(gates, plugin.ToolNamespaceFeatureSpec)
 	}
 }
 
