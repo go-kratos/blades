@@ -41,7 +41,7 @@ Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`to
 
 ### 方案概述
 
-新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与 AgentOS 扩展缝隙：`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`Describer`、`PromptProvider`、`ContextProvider`、`ToolProvider`、`ResolverProvider`、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
+新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与 AgentOS 扩展缝隙：`Compiler`（接收 `CompileContext`）、`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`Describer`、`PromptProvider`、`ContextProvider`、`ToolProvider`、`ResolverProvider`、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
 
 ### 架构设计
 
@@ -89,7 +89,15 @@ type Plugin interface {
     Name() string
 }
 
-// 构造期校验与同名合并（如 Fork 时追加 Skills）
+// 构造期编译配置、校验与同名合并（如 Fork 时追加 Skills）
+type CompileContext struct {
+    Features model.Features
+}
+
+type Compiler interface {
+    Compile(ctx CompileContext) Plugin
+}
+
 type Validator interface {
     Validate() error
 }

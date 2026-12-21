@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
@@ -85,7 +84,7 @@ type Plugin struct {
 
 var (
 	_ plugin.Plugin                    = (*Plugin)(nil)
-	_ plugin.FeatureConfigurer         = (*Plugin)(nil)
+	_ plugin.Compiler                  = (*Plugin)(nil)
 	_ plugin.ToolNameMaxLengthProvider = (*Plugin)(nil)
 	_ plugin.Validator                 = (*Plugin)(nil)
 	_ plugin.Merger                    = (*Plugin)(nil)
@@ -139,8 +138,8 @@ func (p *Plugin) LoadResourceToolName() string { return p.toolset.cfg.loadResour
 
 func (p *Plugin) ToolNameMaxLength() int { return p.cfg.toolNameMaxLen }
 
-func (p *Plugin) ConfigureFeatures(features model.Features) plugin.Plugin {
-	ns := features != nil && features.Enabled(plugin.FeatureToolNamespace)
+func (p *Plugin) Compile(ctx plugin.CompileContext) plugin.Plugin {
+	ns := ctx.Enabled(plugin.FeatureToolNamespace)
 	if p.cfg.namespaceTools == ns {
 		return p
 	}

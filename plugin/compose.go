@@ -18,25 +18,23 @@ import (
 var ErrEmptyPluginName = errors.New("plugin: name must not be empty")
 
 func Compile(plugins []Plugin) ([]Plugin, error) {
-	return CompileWithFeatures(plugins, model.DisabledFeatures())
+	return CompileWithContext(CompileContext{}, plugins)
 }
 
-func CompileWithFeatures(plugins []Plugin, features model.Features) ([]Plugin, error) {
+func CompileWithContext(ctx CompileContext, plugins []Plugin) ([]Plugin, error) {
 	if len(plugins) == 0 {
 		return nil, nil
-	}
-	if features == nil {
-		features = model.DisabledFeatures()
 	}
 	compiled := make([]Plugin, 0, len(plugins))
 	indexByName := make(map[string]int, len(plugins))
 
-	for _, p := range plugins {
-		if p == nil {
+	for _, raw := range plugins {
+		if raw == nil {
 			continue
 		}
-		if fc, ok := p.(FeatureConfigurer); ok {
-			p = fc.ConfigureFeatures(features)
+		p := UnwrapPlugin(raw)
+		if c, ok := p.(Compiler); ok {
+			p = c.Compile(ctx)
 		}
 		name := strings.TrimSpace(p.Name())
 		if name == "" {
@@ -58,11 +56,15 @@ func CompileWithFeatures(plugins []Plugin, features model.Features) ([]Plugin, e
 		compiled = append(compiled, p)
 	}
 
-	for _, p := range compiled {
+	namespace := ctx.Enabled(FeatureToolNamespace)
+	for i, p := range compiled {
 		if v, ok := p.(Validator); ok {
 			if err := v.Validate(); err != nil {
 				return nil, err
 			}
+		}
+		if namespace {
+			compiled[i] = wrapNamespacedPlugin(p)
 		}
 	}
 	return compiled, nil
@@ -210,14 +212,6 @@ func buildPluginInstructions(ctx context.Context, p Plugin) (string, error) {
 }
 
 func CollectTools(plugins []Plugin) []tools.Tool {
-	return CollectToolsWithFeatures(plugins, model.DisabledFeatures())
-}
-
-func CollectToolsWithFeatures(plugins []Plugin, features model.Features) []tools.Tool {
-	if features == nil {
-		features = model.DisabledFeatures()
-	}
-	namespace := features.Enabled(FeatureToolNamespace)
 	var out []tools.Tool
 	for _, p := range plugins {
 		tp, ok := p.(ToolProvider)
@@ -225,13 +219,8 @@ func CollectToolsWithFeatures(plugins []Plugin, features model.Features) []tools
 			continue
 		}
 		scope := p.Name()
-		maxLen := pluginToolNameMaxLength(p)
 		for _, t := range tp.Tools() {
 			if t == nil {
-				continue
-			}
-			if namespace {
-				out = append(out, MangleToolWithMaxLen(t, scope, maxLen))
 				continue
 			}
 			out = append(out, tools.DefaultScheduleScope(t, scope))
@@ -241,19 +230,11 @@ func CollectToolsWithFeatures(plugins []Plugin, features model.Features) []tools
 }
 
 func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
-	return CollectResolverWithFeatures(base, plugins, model.DisabledFeatures())
-}
-
-func CollectResolverWithFeatures(base tools.Resolver, plugins []Plugin, features model.Features) tools.Resolver {
-	if features == nil {
-		features = model.DisabledFeatures()
-	}
-	namespace := features.Enabled(FeatureToolNamespace)
 	resolvers := make([]tools.Resolver, 0, 1+len(plugins))
 	resolvers = append(resolvers, base)
 	for _, p := range plugins {
 		if rp, ok := p.(ResolverProvider); ok {
-			resolvers = append(resolvers, scopeResolver(rp.Resolver(), p.Name(), namespace, pluginToolNameMaxLength(p)))
+			resolvers = append(resolvers, scopeResolver(rp.Resolver(), p.Name(), false, pluginToolNameMaxLength(p)))
 		}
 	}
 	return ChainResolvers(resolvers...)
@@ -305,18 +286,6 @@ func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
 }
 
 func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnPlan, error) {
-	return PlanTurnWithFeatures(ctx, plugins, initial, model.DisabledFeatures())
-}
-
-func PlanTurnWithFeatures(
-	ctx context.Context,
-	plugins []Plugin,
-	initial TurnContext,
-	features model.Features,
-) (TurnPlan, error) {
-	if features == nil {
-		features = model.DisabledFeatures()
-	}
 	cur := TurnContext{
 		Messages: initial.Messages,
 		Tools:    initial.Tools,
@@ -344,7 +313,7 @@ func PlanTurnWithFeatures(
 			notice = plan.Anchors.Notice
 		}
 	}
-	if features.Enabled(FeatureToolNamespace) {
+	if hasNamespacedTools(plugins, cur.Tools) {
 		cur.Resolver = WrapRepairResolver(cur.Resolver, cur.Tools)
 	}
 	return TurnPlan{
@@ -562,7 +531,7 @@ type dynamicScopedResolver struct {
 }
 
 func scopeResolver(r tools.Resolver, scope string, namespace bool, maxLen int) tools.Resolver {
-	if r == nil || scope == "" {
+	if r == nil || scope == "" || isScopedResolver(r) {
 		return r
 	}
 	base := scopedResolver{inner: r, scope: scope, namespace: namespace, maxLen: maxLen}
@@ -570,6 +539,15 @@ func scopeResolver(r tools.Resolver, scope string, namespace bool, maxLen int) t
 		return dynamicScopedResolver{scopedResolver: base, dynamic: dyn}
 	}
 	return base
+}
+
+func isScopedResolver(r tools.Resolver) bool {
+	switch r.(type) {
+	case scopedResolver, dynamicScopedResolver:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r scopedResolver) List(ctx context.Context) ([]tools.Tool, error) {

@@ -231,4 +231,27 @@ func TestAgentSkillsAndPluginPolicyWithToolNamespace(t *testing.T) {
 	baseline1, byMsg1, _ := model.ResolveToolAnchors(reqs[1])
 	assert.NotContains(t, toolNames(baseline1), "fs____write_file")
 	require.Len(t, byMsg1, 1)
+
+	extraSkill, err := skills.New(
+		skills.Frontmatter{Name: "extra", Description: "Extra skill"},
+		"Follow extra rules.",
+		skills.Resources{},
+	)
+	require.NoError(t, err)
+	forkedProvider := dummyprovider.New(dummyprovider.TextResponse("Forked ok."))
+	forkedCapture := &skillRequestCapture{}
+	forked, err := blades.Fork(
+		agent,
+		blades.WithModel(forkedProvider),
+		blades.WithSkills(extraSkill),
+		blades.WithHooks(forkedCapture),
+	)
+	require.NoError(t, err)
+	_, err = collectAllAgentOutputs(context.Background(), forked, promptInputs("Hello fork"))
+	require.NoError(t, err)
+	forkReqs := forkedCapture.Requests()
+	require.Len(t, forkReqs, 1)
+	assert.Contains(t, forkReqs[0].System, "extra")
+	assert.Contains(t, toolNames(forkReqs[0].Tools), "skills____load_skill")
+	assert.Contains(t, toolNames(forkReqs[0].Tools), "fs____read_file")
 }

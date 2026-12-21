@@ -27,10 +27,10 @@ func (b contextBuilder) withDefaults() contextBuilder {
 		b.plugins = b.agent.plugins
 	}
 	if b.resolver == nil {
-		b.resolver = plugin.CollectResolverWithFeatures(b.agent.resolver, b.plugins, b.agent.features)
+		b.resolver = plugin.CollectResolver(b.agent.resolver, b.plugins)
 	}
 	if b.pluginTools == nil {
-		b.pluginTools = plugin.CollectToolsWithFeatures(b.plugins, b.agent.features)
+		b.pluginTools = plugin.CollectTools(b.plugins)
 	}
 	return b
 }
@@ -69,11 +69,11 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
 	}
-	prePlan, err := plugin.PlanTurnWithFeatures(ctx, b.plugins, plugin.TurnContext{
+	prePlan, err := plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
 		Messages: preMsgs,
 		Tools:    allTools,
 		Resolver: b.resolver,
-	}, b.agent.features)
+	})
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
 	}
@@ -106,11 +106,11 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 			return nil, plugin.TurnPlan{}, err
 		}
 		if len(b.plugins) > 0 {
-			finalPlan, err = plugin.PlanTurnWithFeatures(ctx, b.plugins, plugin.TurnContext{
+			finalPlan, err = plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
 				Messages: finalMsgs,
 				Tools:    allTools,
 				Resolver: b.resolver,
-			}, b.agent.features)
+			})
 			if err != nil {
 				return nil, plugin.TurnPlan{}, err
 			}

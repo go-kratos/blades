@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/policy"
+	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
 	"github.com/go-kratos/feature"
 )
@@ -31,10 +34,6 @@ var ToolNamespaceFeatureSpec = model.FeatureSpec{
 type ToolName struct {
 	Plugin string
 	Tool   string
-}
-
-type FeatureConfigurer interface {
-	ConfigureFeatures(features model.Features) Plugin
 }
 
 type ToolNameMaxLengthProvider interface {
@@ -327,6 +326,136 @@ func WrapRepairResolver(inner tools.Resolver, offered []tools.Tool) tools.Resolv
 		return dynamicOfferedRepairResolver{offeredRepairResolver: base, dynamic: dyn}
 	}
 	return base
+}
+
+func UnwrapPlugin(p Plugin) Plugin {
+	if np, ok := p.(namespacedPlugin); ok {
+		return np.inner
+	}
+	return p
+}
+
+type namespacedPlugin struct {
+	inner  Plugin
+	maxLen int
+}
+
+func wrapNamespacedPlugin(p Plugin) Plugin {
+	if p == nil {
+		return nil
+	}
+	if np, ok := p.(namespacedPlugin); ok {
+		return np
+	}
+	return namespacedPlugin{
+		inner:  p,
+		maxLen: pluginToolNameMaxLength(p),
+	}
+}
+
+func (p namespacedPlugin) Name() string { return p.inner.Name() }
+
+func (p namespacedPlugin) ToolNameMaxLength() int { return p.maxLen }
+
+func (p namespacedPlugin) NewRun(ctx context.Context) (Plugin, error) {
+	r, ok := p.inner.(Runner)
+	if !ok {
+		return p, nil
+	}
+	runInner, err := r.NewRun(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return namespacedPlugin{inner: runInner, maxLen: p.maxLen}, nil
+}
+
+func (p namespacedPlugin) Description() string {
+	d, ok := p.inner.(Describer)
+	if !ok {
+		return ""
+	}
+	return d.Description()
+}
+
+func (p namespacedPlugin) Prompt() prompt.Builder {
+	pp, ok := p.inner.(PromptProvider)
+	if !ok {
+		return nil
+	}
+	return pp.Prompt()
+}
+
+func (p namespacedPlugin) ContextInjector() ContextInjector {
+	cp, ok := p.inner.(ContextProvider)
+	if !ok {
+		return passthroughContextInjector{}
+	}
+	return cp.ContextInjector()
+}
+
+func (p namespacedPlugin) Tools() []tools.Tool {
+	tp, ok := p.inner.(ToolProvider)
+	if !ok {
+		return nil
+	}
+	rawTools := tp.Tools()
+	if len(rawTools) == 0 {
+		return nil
+	}
+	scope := p.Name()
+	out := make([]tools.Tool, 0, len(rawTools))
+	for _, t := range rawTools {
+		if t != nil {
+			out = append(out, MangleToolWithMaxLen(t, scope, p.maxLen))
+		}
+	}
+	return out
+}
+
+func (p namespacedPlugin) Resolver() tools.Resolver {
+	rp, ok := p.inner.(ResolverProvider)
+	if !ok {
+		return nil
+	}
+	return scopeResolver(rp.Resolver(), p.Name(), true, p.maxLen)
+}
+
+func (p namespacedPlugin) Policy() policy.Policy {
+	pp, ok := p.inner.(PolicyProvider)
+	if !ok {
+		return nil
+	}
+	return pp.Policy()
+}
+
+func (p namespacedPlugin) Hook() hook.Hook {
+	hp, ok := p.inner.(HookProvider)
+	if !ok {
+		return nil
+	}
+	return hp.Hook()
+}
+
+func (p namespacedPlugin) PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error) {
+	tp, ok := p.inner.(TurnPlanner)
+	if !ok {
+		return TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
+	}
+	return tp.PlanTurn(ctx, turn)
+}
+
+func hasNamespacedTools(plugins []Plugin, allTools []tools.Tool) bool {
+	for _, p := range plugins {
+		if _, ok := p.(namespacedPlugin); ok {
+			return true
+		}
+	}
+	for _, t := range allTools {
+		if _, ok := t.(NamespacedTool); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func pluginToolNameMaxLength(p Plugin) int {

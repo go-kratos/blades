@@ -108,7 +108,10 @@ func TestCollectResolverWithNamespaceAndHashedLookup(t *testing.T) {
 		}),
 	)
 
-	res := plugin.CollectResolverWithFeatures(nil, []plugin.Plugin{mcpPlugin}, features)
+	compiled, err := plugin.CompileWithContext(plugin.CompileContext{Features: features}, []plugin.Plugin{mcpPlugin})
+	require.NoError(t, err)
+
+	res := plugin.CollectResolver(nil, compiled)
 	listed, err := res.List(context.Background())
 	require.NoError(t, err)
 	require.Len(t, listed, 2)
@@ -150,12 +153,13 @@ func TestPlanTurnWithFeaturesRepairsBareAndGarbledToolNames(t *testing.T) {
 	)
 	gh := plugin.New("github", plugin.WithTools(stubTool{name: "search"}, stubTool{name: "list_prs"}))
 	notion := plugin.New("notion", plugin.WithTools(stubTool{name: "search"}))
-	plugins := []plugin.Plugin{gh, notion}
+	compiled, err := plugin.CompileWithContext(plugin.CompileContext{Features: features}, []plugin.Plugin{gh, notion})
+	require.NoError(t, err)
 
-	collected := plugin.CollectToolsWithFeatures(plugins, features)
-	plan, err := plugin.PlanTurnWithFeatures(context.Background(), plugins, plugin.TurnContext{
+	collected := plugin.CollectTools(compiled)
+	plan, err := plugin.PlanTurn(context.Background(), compiled, plugin.TurnContext{
 		Tools: collected,
-	}, features)
+	})
 	require.NoError(t, err)
 
 	bareUnique, err := plan.Resolver.Resolve(context.Background(), "list_prs")

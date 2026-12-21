@@ -71,7 +71,9 @@ func NewAgent(name string, opts ...AgentOption) (Agent, error) {
 }
 
 func (a *llmAgent) configurePlugins() error {
-	compiled, err := plugin.CompileWithFeatures(a.plugins, a.features)
+	compiled, err := plugin.CompileWithContext(plugin.CompileContext{
+		Features: a.features,
+	}, a.plugins)
 	if err != nil {
 		return err
 	}
@@ -101,8 +103,8 @@ func (a *llmAgent) Run(ctx context.Context, input <-chan event.Input) (<-chan ev
 	if err != nil {
 		return nil, err
 	}
-	resolver := plugin.CollectResolverWithFeatures(a.resolver, runPlugins, a.features)
-	pluginTools := plugin.CollectToolsWithFeatures(runPlugins, a.features)
+	resolver := plugin.CollectResolver(a.resolver, runPlugins)
+	pluginTools := plugin.CollectTools(runPlugins)
 	allTools, err := resolveInitialTools(ctx, a.tools, resolver, pluginTools)
 	if err != nil {
 		return nil, err

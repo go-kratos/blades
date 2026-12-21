@@ -30,6 +30,21 @@ type Validator interface {
 	Validate() error
 }
 
+type CompileContext struct {
+	Features model.Features
+}
+
+func (c CompileContext) Enabled(feature string) bool {
+	if c.Features == nil {
+		return false
+	}
+	return c.Features.Enabled(feature)
+}
+
+type Compiler interface {
+	Compile(ctx CompileContext) Plugin
+}
+
 type Merger interface {
 	Merge(other Plugin) (Plugin, error)
 }
