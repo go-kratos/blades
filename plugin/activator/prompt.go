@@ -1,8 +1,8 @@
 package activator
 
 import (
+	"encoding/xml"
 	"fmt"
-	"html"
 	"strings"
 )
 
@@ -19,6 +19,24 @@ Follow these rules:
 3. Once activated, the toolkit's tools become callable in the next turn; do not re-activate already active toolkits.`, toolName, toolName)
 }
 
+var xmlDelimiterReplacer = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+)
+
+type availableToolsXML struct {
+	XMLName     xml.Name           `xml:"available_tools"`
+	Description string             `xml:"description,attr"`
+	Tools       []availableToolXML `xml:"tool"`
+}
+
+type availableToolXML struct {
+	Identifier  string `xml:"identifier,attr"`
+	Name        string `xml:"name,attr"`
+	Description string `xml:",innerxml"`
+}
+
 // FormatEntriesAsXML renders the compact <available_tools> discovery catalog
 // referencing DefaultToolName ("activate_tools").
 func FormatEntriesAsXML(entries []Entry) string {
@@ -32,10 +50,13 @@ func FormatEntriesAsXMLWithTool(entries []Entry, toolName string) string {
 	if resolvedTool == "" {
 		resolvedTool = DefaultToolName
 	}
-	var b strings.Builder
-	b.WriteString(`<available_tools description="These tools are available on demand but not yet active. Call `)
-	b.WriteString(html.EscapeString(resolvedTool))
-	b.WriteString(` to enable them when needed.">`)
+	doc := availableToolsXML{
+		Description: fmt.Sprintf(
+			"These tools are available on demand but not yet active. Call %s to enable them when needed.",
+			resolvedTool,
+		),
+		Tools: make([]availableToolXML, 0, len(entries)),
+	}
 	for _, entry := range entries {
 		if strings.TrimSpace(entry.ID) == "" {
 			continue
@@ -44,14 +65,15 @@ func FormatEntriesAsXMLWithTool(entries []Entry, toolName string) string {
 		if strings.TrimSpace(name) == "" {
 			name = entry.ID
 		}
-		b.WriteString("\n  <tool identifier=\"")
-		b.WriteString(html.EscapeString(entry.ID))
-		b.WriteString("\" name=\"")
-		b.WriteString(html.EscapeString(name))
-		b.WriteString("\">")
-		b.WriteString(html.EscapeString(entry.Description))
-		b.WriteString("</tool>")
+		doc.Tools = append(doc.Tools, availableToolXML{
+			Identifier:  entry.ID,
+			Name:        name,
+			Description: xmlDelimiterReplacer.Replace(entry.Description),
+		})
 	}
-	b.WriteString("\n</available_tools>")
-	return b.String()
+	encoded, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
 }

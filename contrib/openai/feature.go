@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"strings"
 
 	"github.com/go-kratos/blades/model"
@@ -70,12 +71,15 @@ type chatInlineToolSpec struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
+type toolsAddedXML struct {
+	XMLName xml.Name `xml:"tools_added"`
+	Body    string   `xml:",innerxml"`
+}
+
 func formatChatToolsAddedBlock(notice string, anchor model.ResolvedToolAnchor) (string, error) {
-	var b strings.Builder
-	b.WriteString("<tools_added>\n")
+	lines := make([]string, 0, len(anchor.Tools)+1)
 	if header := formatInlineNotice(notice, anchor.Instructions); header != "" {
-		b.WriteString(header)
-		b.WriteByte('\n')
+		lines = append(lines, header)
 	}
 	for _, spec := range anchor.Tools {
 		params := map[string]any{"type": "object"}
@@ -92,11 +96,17 @@ func formatChatToolsAddedBlock(notice string, anchor model.ResolvedToolAnchor) (
 		if err != nil {
 			return "", err
 		}
-		b.Write(line)
-		b.WriteByte('\n')
+		lines = append(lines, string(line))
 	}
-	b.WriteString("</tools_added>")
-	return b.String(), nil
+	body := "\n"
+	if len(lines) > 0 {
+		body = "\n" + strings.Join(lines, "\n") + "\n"
+	}
+	encoded, err := xml.Marshal(toolsAddedXML{Body: body})
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 func mergeAnchorToolsAndInstructions(anchors []model.ResolvedToolAnchor) ([]tools.ToolSpec, []string) {

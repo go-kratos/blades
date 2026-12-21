@@ -44,7 +44,7 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 		{
 			ID:          "github",
 			Name:        "GitHub <Cloud>",
-			Description: "PRs & Issues",
+			Description: `User's "PRs" & Issues`,
 			Tools:       []tools.Tool{dummyTool{name: "gh_pr_list"}},
 		},
 	})
@@ -55,7 +55,9 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	text, err := prompt.JoinText(parts)
 	require.NoError(t, err)
 	assert.Contains(t, text, `<available_tools`)
-	assert.Contains(t, text, `identifier="github" name="GitHub &lt;Cloud&gt;">PRs &amp; Issues</tool>`)
+	assert.Contains(t, text, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</tool>`)
+	assert.NotContains(t, text, "&#39;")
+	assert.NotContains(t, text, "&#34;")
 }
 
 func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {

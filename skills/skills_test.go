@@ -18,14 +18,16 @@ func TestFormatSkillsAsXMLEscapesCatalogValues(t *testing.T) {
 	t.Parallel()
 
 	skill, err := New(
-		Frontmatter{Name: "safe-name", Description: `Use when A < B & B > C`},
+		Frontmatter{Name: "safe-name", Description: `Use when user's "A" < B & B > C`},
 		"full instructions must not appear in the catalog",
 		Resources{},
 	)
 	require.NoError(t, err)
 
 	catalog := FormatSkillsAsXML([]Skill{skill})
-	assert.Contains(t, catalog, "Use when A &lt; B &amp; B &gt; C")
+	assert.Contains(t, catalog, `Use when user's "A" &lt; B &amp; B &gt; C`)
+	assert.NotContains(t, catalog, "&#39;")
+	assert.NotContains(t, catalog, "&#34;")
 	assert.NotContains(t, catalog, "full instructions")
 }
 
