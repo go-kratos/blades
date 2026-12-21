@@ -231,7 +231,7 @@ func CollectToolsWithFeatures(plugins []Plugin, features model.Features) []tools
 				continue
 			}
 			if namespace {
-				out = append(out, NamespaceToolWithMaxLen(t, scope, maxLen))
+				out = append(out, MangleToolWithMaxLen(t, scope, maxLen))
 				continue
 			}
 			out = append(out, tools.DefaultScheduleScope(t, scope))
@@ -345,7 +345,7 @@ func PlanTurnWithFeatures(
 		}
 	}
 	if features.Enabled(FeatureToolNamespace) {
-		cur.Resolver = wrapOfferedRepairResolver(cur.Resolver, cur.Tools)
+		cur.Resolver = WrapRepairResolver(cur.Resolver, cur.Tools)
 	}
 	return TurnPlan{
 		Tools:    cur.Tools,
@@ -592,7 +592,7 @@ func (r scopedResolver) Resolve(ctx context.Context, name string) (tools.Tool, e
 }
 
 func (r scopedResolver) resolveNamespaced(ctx context.Context, name string) (tools.Tool, error) {
-	idPart, apiPart, hasSep := strings.Cut(name, ToolNameSeparator)
+	idPart, apiPart, hasSep := SplitToolName(name)
 	if !hasSep || !matchesPluginIdentifier(idPart, r.scope) {
 		return nil, nil
 	}
@@ -601,7 +601,7 @@ func (r scopedResolver) resolveNamespaced(ctx context.Context, name string) (too
 		if err != nil || t == nil {
 			return t, err
 		}
-		return NamespaceToolWithMaxLen(t, r.scope, r.maxLen), nil
+		return MangleToolWithMaxLen(t, r.scope, r.maxLen), nil
 	}
 	ts, err := listResolverTurn(ctx, r.inner)
 	if err != nil {
@@ -611,7 +611,7 @@ func (r scopedResolver) resolveNamespaced(ctx context.Context, name string) (too
 		if t == nil {
 			continue
 		}
-		wrapped := NamespaceToolWithMaxLen(t, r.scope, r.maxLen)
+		wrapped := MangleToolWithMaxLen(t, r.scope, r.maxLen)
 		if wrapped.Spec().Name == name {
 			return wrapped, nil
 		}
@@ -637,7 +637,7 @@ func (r scopedResolver) wrapTools(ts []tools.Tool) []tools.Tool {
 			continue
 		}
 		if r.namespace {
-			out = append(out, NamespaceToolWithMaxLen(t, r.scope, r.maxLen))
+			out = append(out, MangleToolWithMaxLen(t, r.scope, r.maxLen))
 			continue
 		}
 		out = append(out, tools.DefaultScheduleScope(t, r.scope))

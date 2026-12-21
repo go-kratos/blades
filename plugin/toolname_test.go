@@ -17,32 +17,78 @@ import (
 
 var validWireNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-func TestFormatToolNameAndLengthCompression(t *testing.T) {
+func TestPublicMangleAndUnmangleToolNameFunctions(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "test-plugin____myAction", plugin.FormatToolName("test-plugin", "myAction"))
-	assert.Equal(t, "my_tool", plugin.FormatToolName("", "my_tool"))
+	assert.True(t, plugin.IsValidToolNameComponent("my-plugin_1"))
+	assert.False(t, plugin.IsValidToolNameComponent(""))
+	assert.False(t, plugin.IsValidToolNameComponent("get.current/weather"))
+	assert.True(t, strings.HasPrefix(plugin.NormalizeToolNameComponent("get.current/weather"), plugin.ToolNameHashPrefix))
+	assert.Equal(t, "lobelocalsystemruncommand", plugin.SquashToolName("lobe-local-system~~__runCommand"))
 
-	invalidChars := plugin.FormatToolName("mcp-server", "get.current/weather")
+	assert.Equal(t, "test-plugin____myAction", plugin.MangleToolName("test-plugin", "myAction"))
+	assert.Equal(t, "my_tool", plugin.MangleToolName("", "my_tool"))
+
+	pluginPart, toolPart, ok := plugin.SplitToolName("test-plugin____myAction")
+	assert.True(t, ok)
+	assert.Equal(t, "test-plugin", pluginPart)
+	assert.Equal(t, "myAction", toolPart)
+	_, _, ok = plugin.SplitToolName("bare_tool")
+	assert.False(t, ok)
+
+	invalidChars := plugin.MangleToolName("mcp-server", "get.current/weather")
 	assert.True(t, strings.HasPrefix(invalidChars, "mcp-server____MD5HASH_"))
 	assert.Regexp(t, validWireNamePattern, invalidChars)
 
-	unicodeName := plugin.FormatToolName("custom_mcp", "中文API")
+	unicodeName := plugin.MangleToolName("custom_mcp", "中文API")
 	assert.True(t, strings.HasPrefix(unicodeName, "custom_mcp____MD5HASH_"))
 	assert.Regexp(t, validWireNamePattern, unicodeName)
 
 	exact64Action := strings.Repeat("b", 52)
-	at64 := plugin.FormatToolName("short-id", exact64Action)
+	at64 := plugin.MangleToolName("short-id", exact64Action)
 	assert.True(t, strings.HasPrefix(at64, "short-id____MD5HASH_"))
 	assert.Less(t, len(at64), 64)
 
-	uncompressed := plugin.FormatToolNameWithMaxLen("short-id", exact64Action, 0)
+	uncompressed := plugin.MangleToolNameWithMaxLen("short-id", exact64Action, 0)
 	assert.Equal(t, "short-id____"+exact64Action, uncompressed)
 
 	longID := strings.Repeat("p", 55)
-	bothHashed := plugin.FormatToolName(longID, "action")
+	bothHashed := plugin.MangleToolName(longID, "action")
 	assert.Regexp(t, regexp.MustCompile(`^MD5HASH_[0-9a-f]{12}____MD5HASH_[0-9a-f]{12}$`), bothHashed)
 	assert.Less(t, len(bothHashed), 64)
+
+	candidates := []plugin.ToolName{
+		{Plugin: "mcp-server", Tool: "get.current/weather"},
+		{Plugin: "github", Tool: "search"},
+		{Plugin: "notion", Tool: "search"},
+		{Plugin: longID, Tool: "action"},
+	}
+
+	resolvedHashed, ok := plugin.UnmangleToolName(invalidChars, candidates)
+	require.True(t, ok)
+	assert.Equal(t, plugin.ToolName{Plugin: "mcp-server", Tool: "get.current/weather"}, resolvedHashed)
+
+	resolvedBothHashed, ok := plugin.UnmangleToolName(bothHashed, candidates)
+	require.True(t, ok)
+	assert.Equal(t, plugin.ToolName{Plugin: longID, Tool: "action"}, resolvedBothHashed)
+
+	resolvedBare, ok := plugin.UnmangleToolName("action", candidates)
+	require.True(t, ok)
+	assert.Equal(t, plugin.ToolName{Plugin: longID, Tool: "action"}, resolvedBare)
+
+	resolvedGarbled, ok := plugin.UnmangleToolName("github~~__search", candidates)
+	require.True(t, ok)
+	assert.Equal(t, plugin.ToolName{Plugin: "github", Tool: "search"}, resolvedGarbled)
+
+	_, ok = plugin.UnmangleToolName("search", candidates)
+	assert.False(t, ok)
+
+	mangledTool := plugin.MangleTool(stubTool{name: "read_file"}, "fs")
+	assert.Equal(t, "fs____read_file", mangledTool.Spec().Name)
+	resolvedTool, err := plugin.ResolveToolCall("fs~~__read_file", []tools.Tool{mangledTool})
+	require.NoError(t, err)
+	require.NotNil(t, resolvedTool)
+	assert.Equal(t, "fs____read_file", resolvedTool.Spec().Name)
 }
 
 func TestCollectResolverWithNamespaceAndHashedLookup(t *testing.T) {

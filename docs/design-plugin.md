@@ -226,13 +226,13 @@ agent, err := blades.NewAgent(
 
 开启 `ToolNamespace=true` 时，对标 LobeHub `ToolNameResolver` 执行双向转换与容错修复：
 
-- **出站名称编码（`plugin.FormatToolName` / `plugin.NamespaceTool`）**：
+- **出站名称编码（`plugin.MangleToolName` / `plugin.MangleTool`）**：
   - 插件工具统一编码为 `<plugin>____<tool>`（如 `skills____load_skill`、`activator____activate_tools`；`activator.Entry` 子工具按 `Entry.ID` 编码为 `<entryID>____<tool>`）；直接通过 `blades.WithTools` 注册的根级工具保持原名不变。
-  - 若分段包含 `[^A-Za-z0-9_-]` 字符（如点号、斜杠、非 ASCII 字符），自动哈希为 `MD5HASH_<12-hex>` 以满足严格模型的函数名校验。
-  - 当总长度达到阈值（默认 `64`，可通过 `WithToolNameMaxLength(0)` 关闭长度压缩）时，依次对工具名分段与插件名分段执行 `MD5HASH_<12-hex>` 压缩。
+  - 若分段包含 `[^A-Za-z0-9_-]` 字符（如点号、斜杠、非 ASCII 字符），通过 `plugin.NormalizeToolNameComponent` / `plugin.HashToolNameComponent` 自动哈希为 `MD5HASH_<12-hex>` 以满足严格模型的函数名校验。
+  - 当总长度达到阈值（默认 `64`，可通过 `WithToolNameMaxLength(0)` 或 `plugin.MangleToolNameWithMaxLen` 关闭长度压缩）时，依次对工具名分段与插件名分段执行 `MD5HASH_<12-hex>` 压缩。
   - 插件自有的 `Policy()` 自动解包自身 `NamespacedTool`，插件内部仍可按局部工具名编写策略规则；`skills` 的 `allowed-tools` 同时兼容局部原名与编码名匹配。
-- **入站反向解析与容错修复**：
-  - **精确命中与哈希反查**：`ResolverProvider` 自动拆分 `____` 并支持将 `MD5HASH_` 分段反查回原始工具。
+- **入站反向解析、容错修复与第三方公开函数（`plugin.UnmangleToolName` / `plugin.SplitToolName` / `plugin.ResolveToolCall` / `plugin.WrapRepairResolver` / `plugin.SquashToolName`）**：
+  - **精确命中与哈希反查**：`ResolverProvider` 与 `plugin.UnmangleToolName` 自动拆分 `____` 并支持将 `MD5HASH_` 分段反查回原始 `(Plugin, Tool)` 或 `tools.Tool`。
   - **裸名回退（Bare-Name Fallback）**：若模型省略前缀直接输出裸工具名（如 `activate_tools`），在当前 turn 已披露工具集中唯一匹配 `OriginalName` 时自动命中；若同时命中多个活跃插件的同名工具（如 `github____search` 与 `notion____search`），返回 `tools.ErrResolveFeedback` 提示模型改用完整工具名。
   - **分隔符纠错（Squashed Repair）**：若模型将 `____` 误写为 `~~__` 等变体，归一化比较字母数字序列并在当前 turn 披露工具集中唯一命中时自动修复。
 

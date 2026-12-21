@@ -28,6 +28,11 @@ var ToolNamespaceFeatureSpec = model.FeatureSpec{
 	Description: "Namespace plugin tool names with <plugin>____<tool> and enable reverse resolution",
 }
 
+type ToolName struct {
+	Plugin string
+	Tool   string
+}
+
 type FeatureConfigurer interface {
 	ConfigureFeatures(features model.Features) Plugin
 }
@@ -76,41 +81,102 @@ func (t scheduledNamespacedTool) Schedule() tools.Schedule {
 	return t.scheduled.Schedule()
 }
 
-func FormatToolName(pluginName, toolName string) string {
-	return FormatToolNameWithMaxLen(pluginName, toolName, DefaultToolNameMaxLength)
+func MangleToolName(pluginName, toolName string) string {
+	return MangleToolNameWithMaxLen(pluginName, toolName, DefaultToolNameMaxLength)
 }
 
-func FormatToolNameWithMaxLen(pluginName, toolName string, maxLen int) string {
+func MangleToolNameWithMaxLen(pluginName, toolName string, maxLen int) string {
 	if pluginName == "" {
-		apiPart := normalizeToolNameComponent(toolName)
+		apiPart := NormalizeToolNameComponent(toolName)
 		if maxLen > 0 && len(apiPart) >= maxLen {
-			return hashToolNameComponent(toolName)
+			return HashToolNameComponent(toolName)
 		}
 		return apiPart
 	}
 
-	idPart := normalizeToolNameComponent(pluginName)
-	apiPart := normalizeToolNameComponent(toolName)
+	idPart := NormalizeToolNameComponent(pluginName)
+	apiPart := NormalizeToolNameComponent(toolName)
 	wire := idPart + ToolNameSeparator + apiPart
 	if maxLen <= 0 || len(wire) < maxLen {
 		return wire
 	}
 
-	apiPart = hashToolNameComponent(toolName)
+	apiPart = HashToolNameComponent(toolName)
 	wire = idPart + ToolNameSeparator + apiPart
 	if len(wire) < maxLen {
 		return wire
 	}
 
-	idPart = hashToolNameComponent(pluginName)
+	idPart = HashToolNameComponent(pluginName)
 	return idPart + ToolNameSeparator + apiPart
 }
 
-func NamespaceTool(t tools.Tool, pluginName string) tools.Tool {
-	return NamespaceToolWithMaxLen(t, pluginName, DefaultToolNameMaxLength)
+func SplitToolName(wireName string) (pluginPart, toolPart string, ok bool) {
+	pluginPart, toolPart, ok = strings.Cut(wireName, ToolNameSeparator)
+	if !ok || pluginPart == "" || toolPart == "" {
+		return "", "", false
+	}
+	return pluginPart, toolPart, true
 }
 
-func NamespaceToolWithMaxLen(t tools.Tool, pluginName string, maxLen int) tools.Tool {
+func UnmangleToolName(callName string, candidates []ToolName) (ToolName, bool) {
+	return UnmangleToolNameWithMaxLen(callName, candidates, DefaultToolNameMaxLength)
+}
+
+func UnmangleToolNameWithMaxLen(callName string, candidates []ToolName, maxLen int) (ToolName, bool) {
+	if callName == "" || len(candidates) == 0 {
+		return ToolName{}, false
+	}
+	if matched, decided := matchUniqueCandidate(candidates, func(c ToolName) bool {
+		return MangleToolNameWithMaxLen(c.Plugin, c.Tool, maxLen) == callName
+	}); decided {
+		return matched, matched != (ToolName{})
+	}
+	if !strings.Contains(callName, ToolNameSeparator) {
+		if matched, decided := matchUniqueCandidate(candidates, func(c ToolName) bool {
+			return c.Tool == callName
+		}); decided {
+			return matched, matched != (ToolName{})
+		}
+	}
+	squashed := SquashToolName(callName)
+	if squashed == "" {
+		return ToolName{}, false
+	}
+	matched, decided := matchUniqueCandidate(candidates, func(c ToolName) bool {
+		return SquashToolName(MangleToolNameWithMaxLen(c.Plugin, c.Tool, maxLen)) == squashed
+	})
+	return matched, decided && matched != (ToolName{})
+}
+
+func matchUniqueCandidate(candidates []ToolName, pred func(ToolName) bool) (ToolName, bool) {
+	var (
+		found   ToolName
+		hasOne  bool
+		seenRef = make(map[ToolName]struct{})
+	)
+	for _, c := range candidates {
+		if !pred(c) {
+			continue
+		}
+		if _, dup := seenRef[c]; dup {
+			continue
+		}
+		seenRef[c] = struct{}{}
+		if hasOne {
+			return ToolName{}, true
+		}
+		found = c
+		hasOne = true
+	}
+	return found, hasOne
+}
+
+func MangleTool(t tools.Tool, pluginName string) tools.Tool {
+	return MangleToolWithMaxLen(t, pluginName, DefaultToolNameMaxLength)
+}
+
+func MangleToolWithMaxLen(t tools.Tool, pluginName string, maxLen int) tools.Tool {
 	if t == nil || pluginName == "" {
 		return t
 	}
@@ -119,7 +185,7 @@ func NamespaceToolWithMaxLen(t tools.Tool, pluginName string, maxLen int) tools.
 	}
 	scoped := tools.DefaultScheduleScope(t, pluginName)
 	origName := scoped.Spec().Name
-	wireName := FormatToolNameWithMaxLen(pluginName, origName, maxLen)
+	wireName := MangleToolNameWithMaxLen(pluginName, origName, maxLen)
 	return wrapNamespacedTool(scoped, pluginName, origName, wireName, maxLen)
 }
 
@@ -181,29 +247,22 @@ func MatchesToolCallNameWithMaxLen(callName, pluginName, toolName string, maxLen
 	if callName == toolName {
 		return true
 	}
-	wireName := FormatToolNameWithMaxLen(pluginName, toolName, maxLen)
+	wireName := MangleToolNameWithMaxLen(pluginName, toolName, maxLen)
 	if callName == wireName {
 		return true
 	}
-	squashedWire := squashToolName(wireName)
-	return squashedWire != "" && squashToolName(callName) == squashedWire
+	squashedWire := SquashToolName(wireName)
+	return squashedWire != "" && SquashToolName(callName) == squashedWire
 }
 
-func pluginToolNameMaxLength(p Plugin) int {
-	if mp, ok := p.(ToolNameMaxLengthProvider); ok {
-		return mp.ToolNameMaxLength()
-	}
-	return DefaultToolNameMaxLength
-}
-
-func normalizeToolNameComponent(name string) string {
-	if name == "" || isValidToolNameComponent(name) {
+func NormalizeToolNameComponent(name string) string {
+	if name == "" || IsValidToolNameComponent(name) {
 		return name
 	}
-	return hashToolNameComponent(name)
+	return HashToolNameComponent(name)
 }
 
-func isValidToolNameComponent(name string) bool {
+func IsValidToolNameComponent(name string) bool {
 	if name == "" {
 		return false
 	}
@@ -221,16 +280,12 @@ func isValidToolNameComponent(name string) bool {
 	return true
 }
 
-func hashToolNameComponent(name string) string {
+func HashToolNameComponent(name string) string {
 	sum := md5.Sum([]byte(name))
 	return ToolNameHashPrefix + hex.EncodeToString(sum[:])[:12]
 }
 
-func matchesPluginIdentifier(segment, pluginName string) bool {
-	return segment == normalizeToolNameComponent(pluginName) || segment == hashToolNameComponent(pluginName)
-}
-
-func squashToolName(name string) string {
+func SquashToolName(name string) string {
 	var b strings.Builder
 	b.Grow(len(name))
 	for i := 0; i < len(name); i++ {
@@ -246,12 +301,24 @@ func squashToolName(name string) string {
 	return b.String()
 }
 
-type noopToolResolver struct{}
+func ResolveToolCall(callName string, offered []tools.Tool) (tools.Tool, error) {
+	if callName == "" || len(offered) == 0 {
+		return nil, nil
+	}
+	for _, t := range offered {
+		if t != nil && t.Spec().Name == callName {
+			return t, nil
+		}
+	}
+	if !strings.Contains(callName, ToolNameSeparator) {
+		if t, err := matchUniqueBareOfferedTool(callName, offered); t != nil || err != nil {
+			return t, err
+		}
+	}
+	return matchUniqueSquashedOfferedTool(callName, offered), nil
+}
 
-func (noopToolResolver) List(context.Context) ([]tools.Tool, error)          { return nil, nil }
-func (noopToolResolver) Resolve(context.Context, string) (tools.Tool, error) { return nil, nil }
-
-func wrapOfferedRepairResolver(inner tools.Resolver, offered []tools.Tool) tools.Resolver {
+func WrapRepairResolver(inner tools.Resolver, offered []tools.Tool) tools.Resolver {
 	if inner == nil {
 		inner = noopToolResolver{}
 	}
@@ -261,6 +328,22 @@ func wrapOfferedRepairResolver(inner tools.Resolver, offered []tools.Tool) tools
 	}
 	return base
 }
+
+func pluginToolNameMaxLength(p Plugin) int {
+	if mp, ok := p.(ToolNameMaxLengthProvider); ok {
+		return mp.ToolNameMaxLength()
+	}
+	return DefaultToolNameMaxLength
+}
+
+func matchesPluginIdentifier(segment, pluginName string) bool {
+	return segment == NormalizeToolNameComponent(pluginName) || segment == HashToolNameComponent(pluginName)
+}
+
+type noopToolResolver struct{}
+
+func (noopToolResolver) List(context.Context) ([]tools.Tool, error)          { return nil, nil }
+func (noopToolResolver) Resolve(context.Context, string) (tools.Tool, error) { return nil, nil }
 
 type offeredRepairResolver struct {
 	inner   tools.Resolver
@@ -281,27 +364,10 @@ func (r dynamicOfferedRepairResolver) ListTurn(ctx context.Context) ([]tools.Too
 }
 
 func (r offeredRepairResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
-	if t, err := resolveFromOfferedTools(name, r.offered); t != nil || err != nil {
+	if t, err := ResolveToolCall(name, r.offered); t != nil || err != nil {
 		return t, err
 	}
 	return r.inner.Resolve(ctx, name)
-}
-
-func resolveFromOfferedTools(name string, offered []tools.Tool) (tools.Tool, error) {
-	if name == "" || len(offered) == 0 {
-		return nil, nil
-	}
-	for _, t := range offered {
-		if t != nil && t.Spec().Name == name {
-			return t, nil
-		}
-	}
-	if !strings.Contains(name, ToolNameSeparator) {
-		if t, err := matchUniqueBareOfferedTool(name, offered); t != nil || err != nil {
-			return t, err
-		}
-	}
-	return matchUniqueSquashedOfferedTool(name, offered), nil
 }
 
 func matchUniqueBareOfferedTool(bareName string, offered []tools.Tool) (tools.Tool, error) {
@@ -339,7 +405,7 @@ func matchUniqueBareOfferedTool(bareName string, offered []tools.Tool) (tools.To
 }
 
 func matchUniqueSquashedOfferedTool(rawName string, offered []tools.Tool) tools.Tool {
-	squashed := squashToolName(rawName)
+	squashed := SquashToolName(rawName)
 	if squashed == "" {
 		return nil
 	}
@@ -355,7 +421,7 @@ func matchUniqueSquashedOfferedTool(rawName string, offered []tools.Tool) tools.
 		if _, dup := seenWire[wire]; dup {
 			continue
 		}
-		if squashToolName(wire) != squashed {
+		if SquashToolName(wire) != squashed {
 			continue
 		}
 		seenWire[wire] = struct{}{}

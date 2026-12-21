@@ -324,7 +324,7 @@ func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.T
 
 func (p *Plugin) prepareEntryTool(t tools.Tool, entryID string) tools.Tool {
 	if p.cfg.namespaceTools {
-		return plugin.NamespaceToolWithMaxLen(t, entryID, p.cfg.toolNameMaxLen)
+		return plugin.MangleToolWithMaxLen(t, entryID, p.cfg.toolNameMaxLen)
 	}
 	return tools.DefaultScheduleScope(t, entryID)
 }
@@ -342,7 +342,7 @@ func (p *Plugin) WireToolName() string {
 	if !p.cfg.namespaceTools {
 		return p.cfg.toolName
 	}
-	return plugin.FormatToolNameWithMaxLen(p.cfg.name, p.cfg.toolName, p.cfg.toolNameMaxLen)
+	return plugin.MangleToolNameWithMaxLen(p.cfg.name, p.cfg.toolName, p.cfg.toolNameMaxLen)
 }
 
 func (p *Plugin) ToolNameMaxLength() int { return p.cfg.toolNameMaxLen }
@@ -452,7 +452,7 @@ func (p *Plugin) Tools() []tools.Tool {
 	out := make([]tools.Tool, 0, 1+len(p.allEntryTools))
 	var actTool tools.Tool = activateToolsTool{plugin: p}
 	if p.cfg.namespaceTools {
-		actTool = plugin.NamespaceToolWithMaxLen(actTool, p.Name(), p.cfg.toolNameMaxLen)
+		actTool = plugin.MangleToolWithMaxLen(actTool, p.Name(), p.cfg.toolNameMaxLen)
 	}
 	out = append(out, actTool)
 	out = append(out, p.allEntryTools...)

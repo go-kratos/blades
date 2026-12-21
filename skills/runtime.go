@@ -167,7 +167,7 @@ func (d Disclosure) allowsToolInstance(t tools.Tool) bool {
 // AllowsTool reports whether a tool is visible in this disclosure snapshot.
 func (d Disclosure) AllowsTool(name string) bool {
 	origName := name
-	if _, apiPart, hasSep := strings.Cut(name, plugin.ToolNameSeparator); hasSep && apiPart != "" {
+	if _, apiPart, hasSep := plugin.SplitToolName(name); hasSep {
 		origName = apiPart
 	}
 	if d.toolset == nil || d.isCoreToolName(name) || d.isCoreToolName(origName) {
