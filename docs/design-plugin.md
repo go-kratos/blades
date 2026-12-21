@@ -41,7 +41,7 @@ Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`to
 
 ### 方案概述
 
-新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与五大 AgentOS 扩展缝隙：`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`PromptProvider`、`ToolProvider`、`ResolverProvider`、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
+新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与 AgentOS 扩展缝隙：`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`Describer`、`PromptProvider`、`ContextProvider`、`ToolProvider`、`ResolverProvider`、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
 
 ### 架构设计
 
@@ -103,7 +103,7 @@ type Runner interface {
     NewRun(ctx context.Context) (Plugin, error)
 }
 
-// 六大 AgentOS 扩展能力（按需实现）
+// AgentOS 扩展能力（按需实现）
 type Describer        interface { Description() string }
 type PromptProvider   interface { Prompt() prompt.Builder }
 type ContextProvider  interface { ContextInjector() ContextInjector }
@@ -186,8 +186,8 @@ func SerializeBy(t Tool, arg string) Tool
 3. 每个 Turn 在 `contextBuilder` 中：
    - 保持 Agent 基础 `promptBuilders` 在顶层，将所有活跃插件的 `Prompt()` / `Description()` 统一封装进单个 LobeHub 风格的 `<tools description="The tools you can use below"><tool name="..."><tool.instructions>...</tool.instructions></tool></tools>` XML 块，经 `\n\n` 扁平拼接成单条稳定 `Request.System`。
    - 将所有实现 `ContextProvider` 的插件消息注入器（对标 LobeHub `@lobechat/context-engine` 按缓存生命周期划分的四大槽位构造器：`FirstUserPrompt`、`EveryUserPrompt`、`LastUserPrompt`、`TailUserPrompt`）应用到请求消息视图副本（不修改 `Session` 持久化消息，且不污染跨会话共享的 `Request.System` 缓存前缀）。
-   - **压缩前**：以注入首条用户消息后的请求视图运行 `TurnPlanner.PlanTurn` 并计算真实 token 预算，判断是否触发 `Compactor.Compact`（`Compactor` 仍作用在原始 `Session` 消息快照上，避免重复注入）。
-   - **压缩后**：在压缩后的消息视图上重新注入首条用户消息并运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
+   - **压缩前**：在执行 `ContextInjector` 后的请求消息视图上运行 `TurnPlanner.PlanTurn` 并计算真实 token 预算，判断是否触发 `Compactor.Compact`（`Compactor` 仍作用在原始 `Session` 消息快照上，避免重复注入）。
+   - **压缩后**：在压缩后的消息视图上重新执行 `ContextInjector` 并运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
 
 #### 4. `skills/` 迁移为标准 Plugin
 
@@ -209,3 +209,12 @@ func SerializeBy(t Tool, arg string) Tool
 - **基于消息历史的状态推导与内联锚定**：
   - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_tools` `ToolResult`：未激活 Entry 的工具从 `Request.Tools` 中隐藏；已激活 Entry 的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
   - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用候选池中的工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_tools` 激活对应 `ID`。
+
+## 致谢
+
+特别感谢 [LobeHub](https://github.com/lobehub/lobe-chat) 团队在 Agent 插件分层与 Prompt Cache 工程实践上的开源探索。Blades 插件系统的多项核心设计直接受益于 LobeHub 代码库中的架构思路：
+
+- **插件分层与系统提示词组织**（`@lobechat/builtin-tools`、`@lobechat/prompts`）：将高级 Agent 能力封装为自包含插件，并统一收敛到单条 `<tools><tool name="...">...</tool></tools>` 系统块中以维持稳定的缓存前缀。
+- **按缓存生命周期划分的上下文注入器**（`@lobechat/context-engine`）：参考 `BaseFirstUserContentProvider`、`BaseEveryUserContentProvider`、`BaseLastUserContentProvider` 与 `BaseVirtualLastUserContentProvider` 的分层方式，在 `plugin/` 中抽象出 `ContextInjector` 及四档槽位构造器，使会话级动态目录与高频步级状态不再污染跨会话的 `Request.System`。
+- **按需工具激活与内联锚定协同**（`@lobechat/builtin-tool-activator`）：通过首条用户消息承载 `<available_tools>` 目录、配合 `activate_tools` 与历史锚点内联注入，在扩展大规模工具集的同时保持已有上下文的 Prompt Cache 命中。
+- **Tool-Wave 车道调度**（`ordered` 与 `serializeBy`）：在不向模型暴露额外 Schema 字段的前提下，为单次并行工具调用波次提供顺序车道与同资源互斥车道控制。
