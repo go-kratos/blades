@@ -8,6 +8,11 @@ import (
 	"github.com/go-kratos/blades/tools"
 )
 
+type resourceLaneKey struct {
+	scope    string
+	resource string
+}
+
 // PlanWaveLanes partitions a batch of tool calls into execution lanes.
 // Calls within one lane must execute sequentially in slice order, while
 // distinct lanes run concurrently:
@@ -22,7 +27,7 @@ func PlanWaveLanes(calls []content.ToolUse, lookup func(name string) tools.Tool)
 	}
 	lanes := make([][]int, 0, len(calls))
 	orderedLaneByScope := make(map[string]int)
-	resourceLaneByKey := make(map[string]int)
+	resourceLaneByKey := make(map[resourceLaneKey]int)
 
 	for i, call := range calls {
 		var tool tools.Tool
@@ -46,7 +51,7 @@ func PlanWaveLanes(calls []content.ToolUse, lookup func(name string) tools.Tool)
 		}
 		if argName := strings.TrimSpace(sched.SerializeBy); argName != "" {
 			if resource, ok := extractSerializeResource(call.Input, argName); ok {
-				key := sched.Scope + "\x00" + resource
+				key := resourceLaneKey{scope: sched.Scope, resource: resource}
 				if idx, exists := resourceLaneByKey[key]; exists {
 					lanes[idx] = append(lanes[idx], i)
 				} else {
