@@ -10,7 +10,6 @@ import (
 	"github.com/go-kratos/blades/tools"
 )
 
-// Option configures a declarative Plugin built via New.
 type Option func(*declarativePlugin)
 
 type passthroughTurnPlanner struct{}
@@ -32,7 +31,6 @@ type declarativePlugin struct {
 	validators       []func() error
 }
 
-// New constructs a Plugin from functional capability options.
 func New(name string, opts ...Option) Plugin {
 	p := &declarativePlugin{
 		Base:        NewBase(name),
@@ -44,15 +42,12 @@ func New(name string, opts ...Option) Plugin {
 	return p
 }
 
-// WithDescription sets a short summary rendered in <tools><tool name="...">...</tool></tools>
-// when the plugin has no detailed system prompt instructions.
 func WithDescription(description string) Option {
 	return func(p *declarativePlugin) {
 		p.description = description
 	}
 }
 
-// WithInstruction appends a static system prompt instruction owned by the plugin.
 func WithInstruction(instruction string) Option {
 	return func(p *declarativePlugin) {
 		if instruction != "" {
@@ -61,7 +56,6 @@ func WithInstruction(instruction string) Option {
 	}
 }
 
-// WithPrompt appends a dynamic or static prompt.Builder owned by the plugin.
 func WithPrompt(b prompt.Builder) Option {
 	return func(p *declarativePlugin) {
 		if b != nil {
@@ -70,15 +64,12 @@ func WithPrompt(b prompt.Builder) Option {
 	}
 }
 
-// WithContextInjector appends a request-view message ContextInjector (for
-// example FirstUserPrompt, EveryUserPrompt, LastUserPrompt, or TailUserPrompt).
 func WithContextInjector(inj ContextInjector) Option {
 	return func(p *declarativePlugin) {
 		p.contextInjectors = append(p.contextInjectors, inj)
 	}
 }
 
-// WithTools appends plugin-owned tools.
 func WithTools(ts ...tools.Tool) Option {
 	return func(p *declarativePlugin) {
 		for _, t := range ts {
@@ -89,28 +80,24 @@ func WithTools(ts ...tools.Tool) Option {
 	}
 }
 
-// WithResolver sets or chains a dynamic tools.Resolver owned by the plugin.
 func WithResolver(r tools.Resolver) Option {
 	return func(p *declarativePlugin) {
 		p.resolver = ChainResolvers(p.resolver, r)
 	}
 }
 
-// WithPolicy appends a tool invocation policy owned by the plugin.
 func WithPolicy(pol policy.Policy) Option {
 	return func(p *declarativePlugin) {
 		p.policies = append(p.policies, pol)
 	}
 }
 
-// WithHook appends a lifecycle hook owned by the plugin.
 func WithHook(h hook.Hook) Option {
 	return func(p *declarativePlugin) {
 		p.hooks = append(p.hooks, h)
 	}
 }
 
-// WithTurnPlanner configures turn-level tool filtering, resolver wrapping, and inline tool anchoring.
 func WithTurnPlanner(tp TurnPlanner) Option {
 	return func(p *declarativePlugin) {
 		if tp == nil {
@@ -121,12 +108,10 @@ func WithTurnPlanner(tp TurnPlanner) Option {
 	}
 }
 
-// WithTurnPlannerFunc configures a TurnPlanner from a function.
 func WithTurnPlannerFunc(fn TurnPlannerFunc) Option {
 	return WithTurnPlanner(fn)
 }
 
-// WithValidator appends a construction-time validation check run during NewAgent / Fork.
 func WithValidator(fn func() error) Option {
 	return func(p *declarativePlugin) {
 		if fn != nil {

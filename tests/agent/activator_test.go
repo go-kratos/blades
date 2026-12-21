@@ -57,10 +57,6 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 		},
 	})
 
-	// Turn 1: LLM prematurely calls github_list_prs without activating -> receives ErrResolveFeedback!
-	// Turn 2: LLM calls activate_tools(["github"]) -> unlocks github_list_prs!
-	// Turn 3: LLM calls github_list_prs -> succeeds!
-	// Turn 4: LLM replies to user.
 	provider := dummyprovider.New(
 		dummyprovider.ToolUseResponse("early_1", "github_list_prs", json.RawMessage(`{}`)),
 		dummyprovider.ToolUseResponse("act_1", activator.ToolActivateToolsName, json.RawMessage(`{"identifiers":["github"],"reason":"List open PRs"}`)),
@@ -80,7 +76,6 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	outputs, err := collectAllAgentOutputs(context.Background(), agent, promptInputs("List open PRs"))
 	require.NoError(t, err)
 
-	// Early call was blocked with actionable ErrResolveFeedback, then succeeded after activate_tools.
 	earlyEnd, found := findToolEnd(outputs, "early_1")
 	require.True(t, found)
 	assert.True(t, earlyEnd.IsError)
@@ -91,8 +86,6 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	reqs := capture.Requests()
 	require.Len(t, reqs, 4)
 
-	// System prompt wraps plugin instructions in <tools><tool name="activator"><tool.instructions>...
-	// while <available_tools> is prepended to the first user message (leaving System shared & stable!).
 	assert.Contains(t, reqs[0].System, `<tools description="The tools you can use below">`)
 	assert.Contains(t, reqs[0].System, `<tool name="activator">`)
 	assert.Contains(t, reqs[0].System, `<tool.instructions>`)
@@ -108,12 +101,9 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	assert.Equal(t, firstUser0, textFromParts(reqs[2].Messages[0].Parts))
 	assert.Equal(t, firstUser0, textFromParts(reqs[3].Messages[0].Parts))
 
-	// Before activation: only baselinePing + activate_tools are in Request.Tools.
 	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(reqs[0].Tools))
 	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(reqs[1].Tools))
 
-	// After activation: Request.Tools contains github_list_prs (still not slack_post_message),
-	// AND ResolveToolAnchors keeps baseline tools[] identical to Turn 1 while anchoring github_list_prs at act_1!
 	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName, "github_list_prs"}, toolNames(reqs[2].Tools))
 	baseline2, byMsg2, _ := model.ResolveToolAnchors(reqs[2])
 	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(baseline2))
@@ -159,8 +149,6 @@ func TestAgentActivatorRejectsSameWaveCallAndWrapsWholePlugin(t *testing.T) {
 		activator.EntryFromPlugin(wrappedPlugin, "Workspace file read/write tools"),
 	})
 
-	// Wave 1 tries to call activate_tools AND fs_write in the SAME parallel wave -> fs_write rejected!
-	// Wave 2 calls fs_write (allowed) and fs_rm_root (denied by wrappedPlugin's policy!).
 	provider := dummyprovider.New(
 		dummyprovider.AssistantResponse([]content.Part{
 			dummyprovider.ToolUse("act_1", activator.ToolActivateToolsName, json.RawMessage(`{"identifiers":["workspace-fs"],"reason":"edit files"}`)),
@@ -225,8 +213,6 @@ func TestAgentSkillsAndActivatorComposeAndRespectCompaction(t *testing.T) {
 		},
 	})
 
-	// Pre-populate session with an old activate_tools result that compaction will drop,
-	// followed by a recent load_skill result that survives compaction.
 	oldActJSON := `{"activated":[{"id":"github","name":"github","tools":["gh_comment_pr"]}]}`
 	recentSkillJSON := `{"frontmatter":{"name":"sql-review","description":"SQL review rules","allowed-tools":"sql_explain"},"instructions":"Run sql_explain before approving migrations.","resources":{"assets":[],"references":[],"scripts":[]},"skill_name":"sql-review"}`
 
@@ -254,7 +240,6 @@ func TestAgentSkillsAndActivatorComposeAndRespectCompaction(t *testing.T) {
 		blades.WithSkills(skill),
 		blades.WithPlugins(actPlugin),
 		blades.WithHooks(capture),
-		// Drop the first two messages (act_old), keeping skill_keep!
 		blades.WithCompact(compact.CompactorFunc(func(_ context.Context, req compact.Request) ([]*model.Message, error) {
 			return req.Messages[2:], nil
 		})),
@@ -271,7 +256,6 @@ func TestAgentSkillsAndActivatorComposeAndRespectCompaction(t *testing.T) {
 
 	reqs := capture.Requests()
 	require.Len(t, reqs, 1)
-	// Compacted act_old is revoked (gh_comment_pr hidden), while surviving skill_keep unlocks sql_explain and anchors it!
 	assert.Contains(t, toolNames(reqs[0].Tools), "sql_explain")
 	assert.NotContains(t, toolNames(reqs[0].Tools), "gh_comment_pr")
 	baseline, byMsg, _ := model.ResolveToolAnchors(reqs[0])

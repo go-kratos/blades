@@ -40,13 +40,13 @@ func TestPlanWaveLanes(t *testing.T) {
 		{ID: "0", Name: "read_file", Input: json.RawMessage(`{"path":"/a.go"}`)},
 		{ID: "1", Name: "write_file", Input: json.RawMessage(`{"path":"/a.go"}`)},
 		{ID: "2", Name: "write_file", Input: json.RawMessage(`{"path":"/b.go"}`)},
-		{ID: "3", Name: "edit_file", Input: json.RawMessage(`{"path":" /a.go "}`)}, // shares lane with call 1
-		{ID: "4", Name: "db_write", Input: json.RawMessage(`{"path":"/a.go"}`)},    // distinct Scope ("db" != "fs")
+		{ID: "3", Name: "edit_file", Input: json.RawMessage(`{"path":" /a.go "}`)},
+		{ID: "4", Name: "db_write", Input: json.RawMessage(`{"path":"/a.go"}`)},
 		{ID: "5", Name: "post_msg", Input: json.RawMessage(`{"text":"first"}`)},
-		{ID: "6", Name: "audit_log", Input: json.RawMessage(`{"text":"second"}`)}, // shares ordered "chat" lane with call 5
-		{ID: "7", Name: "other_ord", Input: json.RawMessage(`{}`)},                // distinct ordered scope "other"
-		{ID: "8", Name: "write_file", Input: json.RawMessage(`{"path":""}`)},      // empty resource -> own lane
-		{ID: "9", Name: "write_file", Input: json.RawMessage(`not-json`)},         // malformed JSON -> own lane
+		{ID: "6", Name: "audit_log", Input: json.RawMessage(`{"text":"second"}`)},
+		{ID: "7", Name: "other_ord", Input: json.RawMessage(`{}`)},
+		{ID: "8", Name: "write_file", Input: json.RawMessage(`{"path":""}`)},
+		{ID: "9", Name: "write_file", Input: json.RawMessage(`not-json`)},
 	}
 
 	lanes := execute.PlanWaveLanes(calls, func(name string) tools.Tool {

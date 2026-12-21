@@ -19,35 +19,23 @@ import (
 )
 
 const (
-	// DefaultPluginName is the default identifier of the on-demand tool activator plugin.
 	DefaultPluginName = "activator"
-	// DefaultToolName is the default bootstrap tool name used to activate entries from <available_tools>.
-	DefaultToolName = "activate_tools"
+	DefaultToolName   = "activate_tools"
 
-	// PluginName aliases DefaultPluginName.
-	PluginName = DefaultPluginName
-	// ToolActivateToolsName aliases DefaultToolName.
+	PluginName            = DefaultPluginName
 	ToolActivateToolsName = DefaultToolName
 )
 
-// Entry describes one on-demand discoverable toolkit, connector, or tool group.
 type Entry struct {
-	// ID is the unique identifier listed in <available_tools> (for example "github").
-	ID string
-	// Name is the optional human-readable display title (defaults to ID).
-	Name string
-	// Description summarizes the toolkit's purpose in <available_tools>.
-	Description string
-	// Instructions provides optional usage rules returned when the entry is activated.
+	ID           string
+	Name         string
+	Description  string
 	Instructions string
-	// Tools lists the concrete tools unlocked when this Entry is activated.
-	Tools []tools.Tool
+	Tools        []tools.Tool
 
-	// Optional embedded plugin capabilities preserved by EntryFromPlugin.
 	sourcePlugin plugin.Plugin
 }
 
-// FromTools converts standalone tools into individual on-demand Entries keyed by tool name.
 func FromTools(toolList ...tools.Tool) []Entry {
 	entries := make([]Entry, 0, len(toolList))
 	for _, t := range toolList {
@@ -65,8 +53,6 @@ func FromTools(toolList ...tools.Tool) []Entry {
 	return entries
 }
 
-// EntryFromPlugin wraps an existing plugin.Plugin (its tools, prompt instructions,
-// schedule scope, policy, and hooks) as a single on-demand Entry.
 func EntryFromPlugin(p plugin.Plugin, description string) Entry {
 	if p == nil {
 		return Entry{Description: description}
@@ -80,7 +66,6 @@ func EntryFromPlugin(p plugin.Plugin, description string) Entry {
 	}
 }
 
-// Option customizes an activator Plugin.
 type Option func(*config)
 
 type config struct {
@@ -91,22 +76,18 @@ type config struct {
 	anchorInstructions bool
 }
 
-// WithName overrides the plugin's Name() (defaults to DefaultPluginName, "activator").
-// Setting distinct names allows registering multiple independent activators on one Agent.
 func WithName(name string) Option {
 	return func(c *config) {
 		c.name = name
 	}
 }
 
-// WithToolName overrides the bootstrap activation tool name (defaults to DefaultToolName, "activate_tools").
 func WithToolName(toolName string) Option {
 	return func(c *config) {
 		c.toolName = toolName
 	}
 }
 
-// WithSystemInstruction overrides the default system instruction placed in <tools>.
 func WithSystemInstruction(instruction string) Option {
 	return func(c *config) {
 		c.systemInstruction = instruction
@@ -114,17 +95,12 @@ func WithSystemInstruction(instruction string) Option {
 	}
 }
 
-// WithAnchorInstructions controls whether Entry.Instructions are also attached
-// to model.ToolAnchor.Instructions for inline tool anchoring providers.
-// Defaults to false because activate_tools already returns Entry.Instructions
-// inside its ToolResult payload across all providers.
 func WithAnchorInstructions(enabled bool) Option {
 	return func(c *config) {
 		c.anchorInstructions = enabled
 	}
 }
 
-// Plugin implements LobeHub-style on-demand tool discovery and activation.
 type Plugin struct {
 	plugin.Base
 	cfg            config
@@ -160,7 +136,6 @@ var (
 	_ plugin.TurnPlanner     = (*Plugin)(nil)
 )
 
-// NewPlugin creates an on-demand activator plugin with optional customization.
 func NewPlugin(entries []Entry, opts ...Option) *Plugin {
 	return New(entries, opts...)
 }
@@ -172,7 +147,6 @@ func defaultConfig() config {
 	}
 }
 
-// New creates an on-demand activator plugin with custom options.
 func New(entries []Entry, opts ...Option) *Plugin {
 	cfg := defaultConfig()
 	for _, opt := range opts {
@@ -336,19 +310,14 @@ func resolveSystemInstruction(cfg config) string {
 	return defaultSystemInstruction(cfg.toolName)
 }
 
-// ToolName returns the configured activation tool name (defaults to DefaultToolName, "activate_tools").
 func (p *Plugin) ToolName() string { return p.cfg.toolName }
 
-// Validate returns any configuration error detected when compiling entries.
 func (p *Plugin) Validate() error { return p.err }
 
-// Policy returns the combined policy of any wrapped plugins.
 func (p *Plugin) Policy() policy.Policy { return p.policy }
 
-// Hook returns the combined lifecycle hook of any wrapped plugins.
 func (p *Plugin) Hook() hook.Hook { return p.hook }
 
-// NewRun isolates any wrapped stateful sourcePlugins implementing plugin.Runner.
 func (p *Plugin) NewRun(ctx context.Context) (plugin.Plugin, error) {
 	if p.err != nil {
 		return nil, p.err
@@ -398,7 +367,6 @@ func startEntryRun(ctx context.Context, raw Entry) (Entry, error) {
 	return rebuilt, nil
 }
 
-// Merge combines two activator.Plugin registrations sharing the same Name() (such as base + Fork).
 func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	o, ok := other.(*Plugin)
 	if !ok {
@@ -421,7 +389,6 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	return merged, nil
 }
 
-// Prompt returns the activator system guidelines rendered inside <tools> in Request.System.
 func (p *Plugin) Prompt() prompt.Builder {
 	if p.instruction == "" {
 		return nil
@@ -429,15 +396,10 @@ func (p *Plugin) Prompt() prompt.Builder {
 	return prompt.Text(p.instruction)
 }
 
-// ContextInjector returns a FirstUserText ContextInjector prepending the
-// <available_tools> discovery catalog onto the first user message so
-// per-conversation catalogs never churn Request.System.
 func (p *Plugin) ContextInjector() plugin.ContextInjector {
 	return plugin.FirstUserText(p.catalogXML)
 }
 
-// Tools returns activate_tools followed by all managed on-demand tools (which
-// PlanTurn hides until their owning Entry has been activated).
 func (p *Plugin) Tools() []tools.Tool {
 	if len(p.entries) == 0 {
 		return nil
@@ -448,9 +410,6 @@ func (p *Plugin) Tools() []tools.Tool {
 	return out
 }
 
-// PlanTurn derives the active entries from visible messages, filters unactivated
-// tools, wraps the turn resolver with actionable ErrResolveFeedback, and emits
-// inline ToolAnchors pointing at each activating activate_tools ToolResult.
 func (p *Plugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
 	if len(p.entries) == 0 {
 		return plugin.TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil

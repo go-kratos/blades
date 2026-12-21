@@ -14,14 +14,6 @@ type resourceLaneKey struct {
 	resource string
 }
 
-// PlanWaveLanes partitions a batch of tool calls into execution lanes.
-// Calls within one lane must execute sequentially in slice order, while
-// distinct lanes run concurrently:
-//   - tools with Schedule.Ordered == true share one FIFO lane per Scope;
-//   - tools with Schedule.SerializeBy != "" share one lane per (Scope, argValue)
-//     across all tools in that Scope when the named top-level JSON argument
-//     holds a non-empty scalar value;
-//   - all other calls receive their own single-call lane.
 func PlanWaveLanes(calls []content.ToolUse, lookup func(name string) tools.Tool) [][]int {
 	if len(calls) == 0 {
 		return nil

@@ -100,14 +100,12 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 	require.Len(t, plan0.Tools, 1)
 	assert.Equal(t, activator.ToolActivateToolsName, plan0.Tools[0].Spec().Name)
 
-	// Calling an unactivated tool through the turn resolver returns ErrResolveFeedback.
 	resolved, err := plan0.Resolver.Resolve(context.Background(), "gh_pr_list")
 	assert.Nil(t, resolved)
 	fb, ok := tools.IsResolveFeedback(err)
 	require.True(t, ok)
 	assert.Contains(t, fb.Message, `call activate_tools with identifier "github" first`)
 
-	// Execute activate_tools using case-insensitive Name ("GITHUB"), unique sub-tool name ("linear_issue_create"), and unknown ID.
 	res, err := plan0.Tools[0].Handle(
 		context.Background(),
 		json.RawMessage(`{"identifiers":["GITHUB","linear_issue_create","nonexistent"],"reason":"Manage PR and issue"}`),
@@ -134,7 +132,6 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 	assert.Equal(t, []string{"gh_pr_list", "linear_issue_create"}, plan1.Anchors.Anchors[0].ToolNames)
 	assert.Equal(t, "Always pass owner/repo.", plan1.Anchors.Anchors[0].Instructions)
 
-	// Re-activating "github" reports already_active.
 	res2, err := plan1.Tools[0].Handle(
 		context.Background(),
 		json.RawMessage(`{"identifiers":["github"],"reason":"again"}`),
@@ -153,7 +150,7 @@ func TestActivatorFromToolsAndMerge(t *testing.T) {
 
 	mp := merged.(*activator.Plugin)
 	require.NoError(t, mp.Validate())
-	assert.Len(t, mp.Tools(), 3) // activate_tools + t1 + t2
+	assert.Len(t, mp.Tools(), 3)
 }
 
 func TestActivatorCustomPluginAndToolNames(t *testing.T) {

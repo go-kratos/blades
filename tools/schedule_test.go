@@ -30,7 +30,6 @@ func TestScheduleDecorators(t *testing.T) {
 	assert.Nil(t, tools.SerializeBy(nil, "path"))
 
 	base := stubTool{name: "write_file"}
-	// Unscheduled tools stay unwrapped under DefaultScheduleScope.
 	unwrapped := tools.DefaultScheduleScope(base, "fs")
 	_, isScheduled := unwrapped.(tools.ScheduledTool)
 	assert.False(t, isScheduled)
@@ -41,12 +40,10 @@ func TestScheduleDecorators(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, tools.Schedule{SerializeBy: "path", Scope: "fs"}, st.Schedule())
 
-	// Explicit scope is never overwritten by DefaultScheduleScope.
 	explicit := tools.WithSchedule(base, tools.Schedule{Ordered: true, Scope: "custom"})
 	kept := tools.DefaultScheduleScope(explicit, "fs")
 	assert.Equal(t, "custom", kept.(tools.ScheduledTool).Schedule().Scope)
 
-	// Chaining Ordered and SerializeBy preserves existing fields.
 	both := tools.Ordered(scoped)
 	assert.Equal(t, tools.Schedule{Ordered: true, SerializeBy: "path", Scope: "fs"}, both.(tools.ScheduledTool).Schedule())
 

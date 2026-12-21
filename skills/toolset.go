@@ -14,18 +14,12 @@ import (
 )
 
 const (
-	// DefaultListSkillsToolName is the default tool name used to inspect the current catalog.
-	DefaultListSkillsToolName = "list_skills"
-	// DefaultLoadSkillToolName is the default tool name used to load full instructions.
-	DefaultLoadSkillToolName = "load_skill"
-	// DefaultLoadSkillResourceToolName is the default tool name used to load an optional skill resource.
+	DefaultListSkillsToolName        = "list_skills"
+	DefaultLoadSkillToolName         = "load_skill"
 	DefaultLoadSkillResourceToolName = "load_skill_resource"
 
-	// ToolListSkillsName aliases DefaultListSkillsToolName.
-	ToolListSkillsName = DefaultListSkillsToolName
-	// ToolLoadSkillName aliases DefaultLoadSkillToolName.
-	ToolLoadSkillName = DefaultLoadSkillToolName
-	// ToolLoadSkillResourceName aliases DefaultLoadSkillResourceToolName.
+	ToolListSkillsName        = DefaultListSkillsToolName
+	ToolLoadSkillName         = DefaultLoadSkillToolName
 	ToolLoadSkillResourceName = DefaultLoadSkillResourceToolName
 )
 
@@ -45,7 +39,6 @@ func defaultToolsetConfig() toolsetConfig {
 	}
 }
 
-// ToolsetOption configures a skill Toolset.
 type ToolsetOption func(*toolsetConfig)
 
 // Toolset exposes progressive skill discovery as regular Blades tools.

@@ -15,11 +15,8 @@ import (
 	"github.com/go-kratos/blades/tools"
 )
 
-// ErrEmptyPluginName is returned when a registered plugin has a blank Name().
 var ErrEmptyPluginName = errors.New("plugin: name must not be empty")
 
-// Compile merges compatible same-named plugins, rejects duplicate non-mergeable
-// names, and validates every configured plugin at agent construction / fork time.
 func Compile(plugins []Plugin) ([]Plugin, error) {
 	if len(plugins) == 0 {
 		return nil, nil
@@ -61,7 +58,6 @@ func Compile(plugins []Plugin) ([]Plugin, error) {
 	return compiled, nil
 }
 
-// StartRun creates isolated per-run plugin instances for plugins implementing Runner.
 func StartRun(ctx context.Context, plugins []Plugin) ([]Plugin, error) {
 	if len(plugins) == 0 {
 		return nil, nil
@@ -110,7 +106,6 @@ type toolInstructionsXML struct {
 	Body    string   `xml:",innerxml"`
 }
 
-// CollectPrompts gathers non-nil prompt builders contributed by plugins in order.
 func CollectPrompts(plugins []Plugin) []prompt.Builder {
 	var builders []prompt.Builder
 	for _, p := range plugins {
@@ -123,9 +118,6 @@ func CollectPrompts(plugins []Plugin) []prompt.Builder {
 	return builders
 }
 
-// SystemPromptSection builds a single LobeHub-style <tools> XML prompt section
-// wrapping each active plugin's Prompt() in <tool name="..."><tool.instructions>...</tool.instructions></tool>
-// (or <tool name="...">description</tool> when only Describer is set).
 func SystemPromptSection(plugins []Plugin) prompt.Section {
 	return func(ctx context.Context) ([]content.Part, error) {
 		rendered, err := FormatSystemPromptXML(ctx, plugins)
@@ -136,8 +128,6 @@ func SystemPromptSection(plugins []Plugin) prompt.Section {
 	}
 }
 
-// FormatSystemPromptXML renders plugin instructions and descriptions as a
-// LobeHub-style <tools description="The tools you can use below"> XML block.
 func FormatSystemPromptXML(ctx context.Context, plugins []Plugin) (string, error) {
 	var items []string
 	for _, p := range plugins {
@@ -209,8 +199,6 @@ func buildPluginInstructions(ctx context.Context, p Plugin) (string, error) {
 	return strings.TrimSpace(text), nil
 }
 
-// CollectTools gathers plugin-owned tools, defaulting empty Schedule.Scope on
-// ScheduledTools to the owning plugin's Name().
 func CollectTools(plugins []Plugin) []tools.Tool {
 	var out []tools.Tool
 	for _, p := range plugins {
@@ -229,8 +217,6 @@ func CollectTools(plugins []Plugin) []tools.Tool {
 	return out
 }
 
-// CollectResolver chains the agent's base resolver with any plugin resolvers,
-// scoping scheduled plugin tools to their owning plugin's Name().
 func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
 	resolvers := make([]tools.Resolver, 0, 1+len(plugins))
 	resolvers = append(resolvers, base)
@@ -242,7 +228,6 @@ func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
 	return ChainResolvers(resolvers...)
 }
 
-// CollectPolicy chains plugin policies ahead of the agent's own policy.
 func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
 	policies := make([]policy.Policy, 0, len(plugins)+1)
 	for _, p := range plugins {
@@ -254,7 +239,6 @@ func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
 	return ChainPolicies(policies...)
 }
 
-// ChainPolicies combines zero or more policy.Policy instances, skipping nil entries.
 func ChainPolicies(policies ...policy.Policy) policy.Policy {
 	nonNil := make([]policy.Policy, 0, len(policies))
 	for _, pol := range policies {
@@ -272,8 +256,6 @@ func ChainPolicies(policies ...policy.Policy) policy.Policy {
 	}
 }
 
-// CollectHooks returns plugin hooks followed by agent hooks so user-supplied
-// observer/rewrite hooks see plugin mutations cleanly.
 func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
 	var hooks []hook.Hook
 	for _, p := range plugins {
@@ -291,8 +273,6 @@ func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
 	return hooks
 }
 
-// PlanTurn runs all TurnPlanner plugins sequentially, composing visible tools,
-// turn-scoped resolvers, and inline ToolAnchors.
 func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnPlan, error) {
 	cur := TurnContext{
 		Messages: initial.Messages,
@@ -331,11 +311,6 @@ func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnP
 	}, nil
 }
 
-// ChainResolvers combines zero or more tools.Resolvers in order. If any child
-// implements tools.DynamicResolver, the returned resolver also implements
-// tools.DynamicResolver. When a resolver returns tools.ErrResolveFeedback,
-// later resolvers still get a chance to resolve the tool before the feedback
-// error is surfaced.
 func ChainResolvers(resolvers ...tools.Resolver) tools.Resolver {
 	nonNil := make([]tools.Resolver, 0, len(resolvers))
 	hasDynamic := false
@@ -423,7 +398,6 @@ func listResolverTurn(ctx context.Context, r tools.Resolver) ([]tools.Tool, erro
 	return r.List(ctx)
 }
 
-// ChainHooks combines zero or more hook.Hooks into a single Hook executed in order.
 func ChainHooks(hooks ...hook.Hook) hook.Hook {
 	nonNil := make([]hook.Hook, 0, len(hooks))
 	for _, h := range hooks {

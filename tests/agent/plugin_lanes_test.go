@@ -118,7 +118,6 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 		activeOnPathA  atomic.Int32
 		overlapFailure atomic.Bool
 	)
-	// pathBStarted and pathACanFinish prove /b.txt runs concurrently with /a.txt!
 	pathBStarted := make(chan struct{})
 	var closeOnce sync.Once
 
@@ -131,7 +130,6 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 				if activeOnPathA.Add(1) > 1 {
 					overlapFailure.Store(true)
 				}
-				// Wait until /b.txt has entered Handle concurrently!
 				select {
 				case <-pathBStarted:
 				case <-time.After(2 * time.Second):

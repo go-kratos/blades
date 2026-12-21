@@ -43,15 +43,12 @@ func WithToolsResolver(r tools.Resolver) AgentOption {
 	}
 }
 
-// WithPlugins registers modular capability plugins on the agent.
 func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 	return func(a *llmAgent) {
 		a.plugins = append(a.plugins, plugins...)
 	}
 }
 
-// WithSkills adds reusable instructions that the model can load on demand.
-// It is shorthand for WithPlugins(skills.NewPlugin(skillList)).
 func WithSkills(skillList ...skills.Skill) AgentOption {
 	if len(skillList) == 0 {
 		return func(*llmAgent) {}

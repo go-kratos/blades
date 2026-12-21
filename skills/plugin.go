@@ -13,13 +13,10 @@ import (
 )
 
 const (
-	// DefaultPluginName is the default plugin identifier for progressive skill loading.
 	DefaultPluginName = "skills"
-	// PluginName aliases DefaultPluginName.
-	PluginName = DefaultPluginName
+	PluginName        = DefaultPluginName
 )
 
-// Option customizes a skills Plugin.
 type Option func(*pluginConfig)
 
 type pluginConfig struct {
@@ -34,36 +31,30 @@ func defaultPluginConfig() pluginConfig {
 	}
 }
 
-// WithName overrides the plugin's Name() (defaults to DefaultPluginName, "skills").
-// Setting distinct names allows registering multiple independent skill catalogs on one Agent.
 func WithName(name string) Option {
 	return func(c *pluginConfig) {
 		c.name = name
 	}
 }
 
-// WithListToolName overrides the list-skills tool name (defaults to DefaultListSkillsToolName, "list_skills").
 func WithListToolName(name string) Option {
 	return func(c *pluginConfig) {
 		c.toolset.listToolName = name
 	}
 }
 
-// WithLoadToolName overrides the load-skill tool name (defaults to DefaultLoadSkillToolName, "load_skill").
 func WithLoadToolName(name string) Option {
 	return func(c *pluginConfig) {
 		c.toolset.loadToolName = name
 	}
 }
 
-// WithLoadResourceToolName overrides the load-skill-resource tool name (defaults to DefaultLoadSkillResourceToolName, "load_skill_resource").
 func WithLoadResourceToolName(name string) Option {
 	return func(c *pluginConfig) {
 		c.toolset.loadResourceToolName = name
 	}
 }
 
-// WithSystemInstruction overrides the default skill discovery instruction prepended ahead of <available_skills>.
 func WithSystemInstruction(instruction string) Option {
 	return func(c *pluginConfig) {
 		c.toolset.systemInstruction = instruction
@@ -71,7 +62,6 @@ func WithSystemInstruction(instruction string) Option {
 	}
 }
 
-// Plugin adapts a set of Skills into a Blades capability plugin.
 type Plugin struct {
 	plugin.Base
 	cfg     pluginConfig
@@ -90,8 +80,6 @@ var (
 	_ plugin.TurnPlanner    = (*Plugin)(nil)
 )
 
-// NewPlugin wraps a slice of Skills as a configurable blades plugin.
-// Validation errors are surfaced during blades.NewAgent / blades.Fork via Validate().
 func NewPlugin(skillList []Skill, opts ...Option) *Plugin {
 	cfg := defaultPluginConfig()
 	for _, opt := range opts {
@@ -128,22 +116,16 @@ func compileSkillsPlugin(skillList []Skill, cfg pluginConfig) *Plugin {
 	return p
 }
 
-// ListToolName returns the configured list-skills tool name.
 func (p *Plugin) ListToolName() string { return p.toolset.cfg.listToolName }
 
-// LoadToolName returns the configured load-skill tool name.
 func (p *Plugin) LoadToolName() string { return p.toolset.cfg.loadToolName }
 
-// LoadResourceToolName returns the configured load-skill-resource tool name.
 func (p *Plugin) LoadResourceToolName() string { return p.toolset.cfg.loadResourceToolName }
 
-// Validate returns any plugin name, tool name, frontmatter, duplicate-name, or allowed-tools error.
 func (p *Plugin) Validate() error { return p.err }
 
-// Toolset returns the compiled skill Toolset.
 func (p *Plugin) Toolset() *Toolset { return p.toolset }
 
-// Merge combines two skills.Plugin registrations sharing the same Name() (such as base + Fork WithSkills).
 func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	o, ok := other.(*Plugin)
 	if !ok {
@@ -166,7 +148,6 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	return merged, nil
 }
 
-// Prompt returns the system prompt builder containing the compact <available_skills> catalog.
 func (p *Plugin) Prompt() prompt.Builder {
 	instruction := p.toolset.Instruction()
 	if instruction == "" {
@@ -175,15 +156,12 @@ func (p *Plugin) Prompt() prompt.Builder {
 	return prompt.Text(instruction)
 }
 
-// Tools returns fresh core skill tools (list_skills, load_skill, load_skill_resource).
 func (p *Plugin) Tools() []tools.Tool { return p.toolset.Tools() }
 
-// PlanTurn computes skill disclosure from visible messages when used without NewRun.
 func (p *Plugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
 	return planDisclosureTurn(p.toolset.NewRuntime(), turn), nil
 }
 
-// NewRun creates isolated skill disclosure state for a single Agent.Run invocation.
 func (p *Plugin) NewRun(_ context.Context) (plugin.Plugin, error) {
 	if p.err != nil {
 		return nil, p.err

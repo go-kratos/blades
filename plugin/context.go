@@ -9,17 +9,12 @@ import (
 	"github.com/go-kratos/blades/prompt"
 )
 
-// ContextInjector transforms the request-view message slice for a turn
-// (evaluated pre-compaction for token accounting and post-compaction for the
-// final model.Request, never mutating stored session.Session messages).
 type ContextInjector interface {
 	InjectContext(ctx context.Context, messages []*model.Message) ([]*model.Message, error)
 }
 
-// ContextInjectorFunc adapts a function to ContextInjector.
 type ContextInjectorFunc func(ctx context.Context, messages []*model.Message) ([]*model.Message, error)
 
-// InjectContext implements ContextInjector.
 func (f ContextInjectorFunc) InjectContext(ctx context.Context, messages []*model.Message) ([]*model.Message, error) {
 	if f == nil {
 		return messages, nil
@@ -33,7 +28,6 @@ func (passthroughContextInjector) InjectContext(_ context.Context, messages []*m
 	return messages, nil
 }
 
-// EveryUserMessageFunc builds context parts to append to a specific user message.
 type EveryUserMessageFunc func(ctx context.Context, msg *model.Message, index int, isLastUser bool) ([]content.Part, error)
 
 type firstUserInjector struct {
@@ -56,9 +50,6 @@ func (inj firstUserInjector) InjectContext(ctx context.Context, messages []*mode
 	return cloned, nil
 }
 
-// FirstUserPrompt prepends session-static context onto the first user message
-// (mirroring LobeHub's BaseFirstUserContentProvider so per-session context does
-// not churn the cross-session Request.System prompt-cache prefix).
 func FirstUserPrompt(b prompt.Builder) ContextInjector {
 	if b == nil {
 		return passthroughContextInjector{}
@@ -66,7 +57,6 @@ func FirstUserPrompt(b prompt.Builder) ContextInjector {
 	return firstUserInjector{builder: b}
 }
 
-// FirstUserText prepends static text onto the first user message.
 func FirstUserText(text string) ContextInjector {
 	if text == "" {
 		return passthroughContextInjector{}
@@ -74,8 +64,6 @@ func FirstUserText(text string) ContextInjector {
 	return FirstUserPrompt(prompt.Text(text))
 }
 
-// EveryUserPrompt appends per-message immutable context onto every user message
-// for which fn returns non-empty text parts (mirroring LobeHub's BaseEveryUserContentProvider).
 func EveryUserPrompt(fn EveryUserMessageFunc) ContextInjector {
 	if fn == nil {
 		return passthroughContextInjector{}
@@ -115,8 +103,6 @@ func EveryUserPrompt(fn EveryUserMessageFunc) ContextInjector {
 	})
 }
 
-// LastUserPrompt appends turn-scoped context onto the last user message
-// (mirroring LobeHub's BaseLastUserContentProvider).
 func LastUserPrompt(b prompt.Builder) ContextInjector {
 	if b == nil {
 		return passthroughContextInjector{}
@@ -138,7 +124,6 @@ func LastUserPrompt(b prompt.Builder) ContextInjector {
 	})
 }
 
-// LastUserText appends static text onto the last user message.
 func LastUserText(text string) ContextInjector {
 	if text == "" {
 		return passthroughContextInjector{}
@@ -146,10 +131,6 @@ func LastUserText(text string) ContextInjector {
 	return LastUserPrompt(prompt.Text(text))
 }
 
-// TailUserPrompt injects high-churn per-step context at the tail of messages
-// (mirroring LobeHub's BaseVirtualLastUserContentProvider): if the trailing
-// message is already a user message, it appends to it; otherwise it appends a
-// synthetic trailing user message so earlier history prefixes stay cacheable.
 func TailUserPrompt(b prompt.Builder) ContextInjector {
 	if b == nil {
 		return passthroughContextInjector{}
@@ -177,7 +158,6 @@ func TailUserPrompt(b prompt.Builder) ContextInjector {
 	})
 }
 
-// TailUserText injects static text at the virtual tail user position.
 func TailUserText(text string) ContextInjector {
 	if text == "" {
 		return passthroughContextInjector{}
@@ -185,9 +165,6 @@ func TailUserText(text string) ContextInjector {
 	return TailUserPrompt(prompt.Text(text))
 }
 
-// ChainContextInjectors composes zero or more ContextInjectors sequentially,
-// coalescing adjacent FirstUserPrompt injectors so their sections appear in
-// registration order ahead of the first user message.
 func ChainContextInjectors(injectors ...ContextInjector) ContextInjector {
 	var normalized []ContextInjector
 	var pendingFirst []prompt.Section
@@ -242,7 +219,6 @@ func (c chainedContextInjector) InjectContext(ctx context.Context, messages []*m
 	return cur, nil
 }
 
-// CollectContextInjector chains ContextInjectors contributed by plugins in order.
 func CollectContextInjector(plugins []Plugin) ContextInjector {
 	injectors := make([]ContextInjector, 0, len(plugins))
 	for _, p := range plugins {
@@ -253,7 +229,6 @@ func CollectContextInjector(plugins []Plugin) ContextInjector {
 	return ChainContextInjectors(injectors...)
 }
 
-// InjectContext applies all plugin ContextInjectors to messages in registration order.
 func InjectContext(ctx context.Context, plugins []Plugin, messages []*model.Message) ([]*model.Message, error) {
 	return CollectContextInjector(plugins).InjectContext(ctx, messages)
 }

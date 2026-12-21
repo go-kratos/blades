@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// DefaultSystemInstruction explains how on-demand toolkits in <available_tools>
-// are discovered and activated via the default activate_tools tool.
 var DefaultSystemInstruction = defaultSystemInstruction(DefaultToolName)
 
 func defaultSystemInstruction(toolName string) string {
@@ -37,14 +35,10 @@ type availableToolXML struct {
 	Description string `xml:",innerxml"`
 }
 
-// FormatEntriesAsXML renders the compact <available_tools> discovery catalog
-// referencing DefaultToolName ("activate_tools").
 func FormatEntriesAsXML(entries []Entry) string {
 	return FormatEntriesAsXMLWithTool(entries, DefaultToolName)
 }
 
-// FormatEntriesAsXMLWithTool renders the compact <available_tools> discovery
-// catalog referencing the given activation tool name.
 func FormatEntriesAsXMLWithTool(entries []Entry, toolName string) string {
 	resolvedTool := strings.TrimSpace(toolName)
 	if resolvedTool == "" {

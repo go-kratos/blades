@@ -167,13 +167,11 @@ func TestChainResolversFeedbackFallback(t *testing.T) {
 	}
 	chained := plugin.ChainResolvers(r1, r2)
 
-	// Later resolver still wins even if r1 returned ErrResolveFeedback.
 	found, err := chained.Resolve(context.Background(), "real_tool")
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	assert.Equal(t, "real_tool", found.Spec().Name)
 
-	// If no later resolver owns the tool, r1's ErrResolveFeedback surfaces.
 	missing, err := chained.Resolve(context.Background(), "unactivated_tool")
 	assert.Nil(t, missing)
 	fb, ok := tools.IsResolveFeedback(err)
@@ -220,9 +218,8 @@ func TestContextInjectorSlots(t *testing.T) {
 
 	out, err := chain.InjectContext(context.Background(), orig)
 	require.NoError(t, err)
-	require.Len(t, out, 5) // synthetic tail RoleUser appended and shared by both TailUserText injectors
+	require.Len(t, out, 5)
 
-	// Stored original messages remain completely untouched.
 	assert.Equal(t, "turn 1", orig0.Parts[0].(content.Text).Text)
 	assert.Equal(t, "turn 2", orig2.Parts[0].(content.Text).Text)
 
