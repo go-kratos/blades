@@ -32,6 +32,8 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	t.Parallel()
 
 	assert.ErrorContains(t, activator.NewPlugin(activator.Entry{}).Validate(), "entry ID must not be empty")
+	assert.ErrorContains(t, activator.New([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithName("  ")).Validate(), "plugin name must not be empty")
+	assert.ErrorContains(t, activator.New([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithToolName("")).Validate(), "tool name must not be empty")
 	assert.ErrorContains(t, activator.NewPlugin(activator.Entry{ID: "empty"}).Validate(), "must declare at least one tool")
 	assert.ErrorContains(t, activator.NewPlugin(
 		activator.Entry{ID: "a", Tools: []tools.Tool{dummyTool{name: "shared"}}},
@@ -142,4 +144,40 @@ func TestActivatorFromToolsAndMerge(t *testing.T) {
 	mp := merged.(*activator.Plugin)
 	require.NoError(t, mp.Validate())
 	assert.Len(t, mp.Tools(), 3) // activate_tools + t1 + t2
+}
+
+func TestActivatorCustomPluginAndToolNames(t *testing.T) {
+	t.Parallel()
+
+	p := activator.New(
+		[]activator.Entry{
+			{
+				ID:          "mcp-github",
+				Description: "GitHub MCP connector",
+				Tools:       []tools.Tool{dummyTool{name: "gh_search"}},
+			},
+		},
+		activator.WithName("mcp-activator"),
+		activator.WithToolName("activateTools"),
+	)
+	require.NoError(t, p.Validate())
+	assert.Equal(t, "mcp-activator", p.Name())
+	assert.Equal(t, "activateTools", p.ToolName())
+
+	parts, err := p.Prompt().Build(context.Background())
+	require.NoError(t, err)
+	text, err := prompt.JoinText(parts)
+	require.NoError(t, err)
+	assert.Contains(t, text, "Use activateTools to enable relevant toolkits")
+	assert.Contains(t, text, "Call activateTools to enable them when needed.")
+
+	plan, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: p.Tools()})
+	require.NoError(t, err)
+	require.Len(t, plan.Tools, 1)
+	assert.Equal(t, "activateTools", plan.Tools[0].Spec().Name)
+
+	_, err = plan.Resolver.Resolve(context.Background(), "gh_search")
+	fb, ok := tools.IsResolveFeedback(err)
+	require.True(t, ok)
+	assert.Contains(t, fb.Message, `call activateTools with identifier "mcp-github" first`)
 }

@@ -19,10 +19,15 @@ import (
 )
 
 const (
-	// PluginName is the canonical identifier of the on-demand tool activator plugin.
-	PluginName = "activator"
-	// ToolActivateToolsName is the bootstrap tool used to activate entries from <available_tools>.
-	ToolActivateToolsName = "activate_tools"
+	// DefaultPluginName is the default identifier of the on-demand tool activator plugin.
+	DefaultPluginName = "activator"
+	// DefaultToolName is the default bootstrap tool name used to activate entries from <available_tools>.
+	DefaultToolName = "activate_tools"
+
+	// PluginName aliases DefaultPluginName.
+	PluginName = DefaultPluginName
+	// ToolActivateToolsName aliases DefaultToolName.
+	ToolActivateToolsName = DefaultToolName
 )
 
 // Entry describes one on-demand discoverable toolkit, connector, or tool group.
@@ -87,14 +92,33 @@ func EntryFromPlugin(p plugin.Plugin, description string) Entry {
 type Option func(*config)
 
 type config struct {
+	name               string
+	toolName           string
 	systemInstruction  string
+	customInstruction  bool
 	anchorInstructions bool
 }
 
-// WithSystemInstruction overrides DefaultSystemInstruction prepended ahead of <available_tools>.
+// WithName overrides the plugin's Name() (defaults to DefaultPluginName, "activator").
+// Setting distinct names allows registering multiple independent activators on one Agent.
+func WithName(name string) Option {
+	return func(c *config) {
+		c.name = name
+	}
+}
+
+// WithToolName overrides the bootstrap activation tool name (defaults to DefaultToolName, "activate_tools").
+func WithToolName(toolName string) Option {
+	return func(c *config) {
+		c.toolName = toolName
+	}
+}
+
+// WithSystemInstruction overrides the default system instruction prepended ahead of <available_tools>.
 func WithSystemInstruction(instruction string) Option {
 	return func(c *config) {
 		c.systemInstruction = instruction
+		c.customInstruction = true
 	}
 }
 
@@ -146,9 +170,16 @@ func NewPlugin(entries ...Entry) *Plugin {
 	return New(entries)
 }
 
+func defaultConfig() config {
+	return config{
+		name:     DefaultPluginName,
+		toolName: DefaultToolName,
+	}
+}
+
 // New creates an on-demand activator plugin with custom options.
 func New(entries []Entry, opts ...Option) *Plugin {
-	cfg := config{systemInstruction: DefaultSystemInstruction}
+	cfg := defaultConfig()
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -165,6 +196,17 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 		entryByLower:   make(map[string]string, len(entries)*2),
 		entriesByTool:  make(map[string][]string),
 		gatedToolOwner: make(map[string]string),
+	}
+
+	p.cfg.name = strings.TrimSpace(cfg.name)
+	if p.cfg.name == "" {
+		p.err = errors.New("activator: plugin name must not be empty")
+		return p
+	}
+	p.cfg.toolName = strings.TrimSpace(cfg.toolName)
+	if p.cfg.toolName == "" {
+		p.err = errors.New("activator: tool name must not be empty")
+		return p
 	}
 
 	var (
@@ -190,7 +232,7 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 	}
 
 	if len(p.entries) > 0 {
-		p.instruction = buildSystemInstruction(cfg.systemInstruction, xmlEntries)
+		p.instruction = buildSystemInstruction(p.cfg, xmlEntries)
 	}
 	if len(subPlugins) > 0 {
 		p.policy = plugin.CollectPolicy(nil, subPlugins)
@@ -232,8 +274,8 @@ func (p *Plugin) registerEntry(raw Entry) (compiledEntry, error) {
 	if id == "" {
 		return compiledEntry{}, errors.New("activator: entry ID must not be empty")
 	}
-	if id == ToolActivateToolsName {
-		return compiledEntry{}, fmt.Errorf("activator: entry ID %q conflicts with %s", id, ToolActivateToolsName)
+	if id == p.cfg.toolName {
+		return compiledEntry{}, fmt.Errorf("activator: entry ID %q conflicts with %s", id, p.cfg.toolName)
 	}
 	if _, exists := p.entryByID[id]; exists {
 		return compiledEntry{}, fmt.Errorf("activator: duplicate entry ID %q", id)
@@ -276,8 +318,8 @@ func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.T
 		if specName == "" {
 			return nil, nil, fmt.Errorf("activator: entry %q contains a tool with empty Name", id)
 		}
-		if specName == ToolActivateToolsName {
-			return nil, nil, fmt.Errorf("activator: entry %q tool %q conflicts with %s", id, specName, ToolActivateToolsName)
+		if specName == p.cfg.toolName {
+			return nil, nil, fmt.Errorf("activator: entry %q tool %q conflicts with %s", id, specName, p.cfg.toolName)
 		}
 		if owner, taken := p.gatedToolOwner[specName]; taken && owner != id {
 			return nil, nil, fmt.Errorf("activator: tool %q is claimed by both %q and %q", specName, owner, id)
@@ -296,17 +338,33 @@ func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.T
 	return cleanTools, toolNames, nil
 }
 
-func buildSystemInstruction(systemInstruction string, entries []Entry) string {
-	catalog := FormatEntriesAsXML(entries)
-	inst := strings.TrimSpace(systemInstruction)
+func buildSystemInstruction(cfg config, entries []Entry) string {
+	catalog := FormatEntriesAsXMLWithTool(entries, cfg.toolName)
+	inst := defaultSystemInstruction(cfg.toolName)
+	if cfg.customInstruction {
+		inst = strings.TrimSpace(cfg.systemInstruction)
+	}
 	if inst == "" {
 		return catalog
 	}
 	return inst + "\n\n" + catalog
 }
 
-// Name returns PluginName ("activator").
-func (p *Plugin) Name() string { return PluginName }
+// Name returns the configured plugin identifier (defaults to DefaultPluginName, "activator").
+func (p *Plugin) Name() string {
+	if p == nil || p.cfg.name == "" {
+		return DefaultPluginName
+	}
+	return p.cfg.name
+}
+
+// ToolName returns the configured activation tool name (defaults to DefaultToolName, "activate_tools").
+func (p *Plugin) ToolName() string {
+	if p == nil || p.cfg.toolName == "" {
+		return DefaultToolName
+	}
+	return p.cfg.toolName
+}
 
 // Validate returns any configuration error detected when compiling entries.
 func (p *Plugin) Validate() error {
@@ -377,7 +435,7 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	}
 	var (
 		combined []Entry
-		cfg      = config{systemInstruction: DefaultSystemInstruction}
+		cfg      = defaultConfig()
 	)
 	if p != nil {
 		if p.err != nil {
@@ -387,6 +445,12 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 		combined = append(combined, slices.Clone(p.rawEntries)...)
 	}
 	if o != nil {
+		if o.err != nil {
+			return nil, o.err
+		}
+		if p != nil && o.ToolName() != p.ToolName() {
+			return nil, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool names %q and %q", p.Name(), p.ToolName(), o.ToolName())
+		}
 		combined = append(combined, o.rawEntries...)
 	}
 	merged := compilePlugin(combined, cfg)
@@ -503,7 +567,7 @@ func (p *Plugin) stateFromMessages(messages []*model.Message) activationState {
 		}
 		for _, part := range msg.Parts {
 			res, ok := part.(content.ToolResult)
-			if !ok || res.IsError || res.Name != ToolActivateToolsName {
+			if !ok || res.IsError || res.Name != p.ToolName() {
 				continue
 			}
 			for _, id := range p.restorableEntries(res.Parts) {
@@ -546,7 +610,7 @@ func (p *Plugin) restorableEntries(parts []content.Part) []string {
 }
 
 func (s activationState) isToolVisible(toolName string) bool {
-	if s.plugin == nil || toolName == ToolActivateToolsName {
+	if s.plugin == nil || toolName == s.plugin.ToolName() {
 		return true
 	}
 	owner, gated := s.plugin.gatedToolOwner[toolName]
@@ -687,7 +751,7 @@ func (r activatorResolver) Resolve(ctx context.Context, name string) (tools.Tool
 					Message: fmt.Sprintf(
 						"tool %q is not active yet; call %s with identifier %q first, then invoke %q in the next turn",
 						name,
-						ToolActivateToolsName,
+						r.state.plugin.ToolName(),
 						owner,
 						name,
 					),
@@ -708,7 +772,7 @@ type activateToolsTool struct {
 
 func (t activateToolsTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        ToolActivateToolsName,
+		Name:        t.plugin.ToolName(),
 		Description: "Activate one or more toolkits from <available_tools> so their full tool schemas become callable in subsequent turns.",
 		InputSchema: &jsonschema.Schema{
 			Type:     "object",
@@ -736,7 +800,7 @@ type activateToolsRequest struct {
 func (t activateToolsTool) Handle(_ context.Context, input json.RawMessage) (*tools.Result, error) {
 	var req activateToolsRequest
 	if err := json.Unmarshal(input, &req); err != nil {
-		return nil, fmt.Errorf("invalid activate_tools arguments: %w", err)
+		return nil, fmt.Errorf("invalid %s arguments: %w", t.plugin.ToolName(), err)
 	}
 	if len(req.Identifiers) == 0 {
 		return nil, errors.New("identifiers must contain at least one toolkit identifier")

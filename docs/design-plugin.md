@@ -195,8 +195,9 @@ func SerializeBy(t Tool, arg string) Tool
 
 - **`activator.Entry`**：描述一个可按需激活的单元（`ID`、`Name`、`Description`、`Instructions`、`Tools []tools.Tool`），并提供便捷构造器 `activator.FromTools(ts...)` 与 `activator.FromPlugin(p, desc)`。
 - **固定前缀友好设计**：
+  - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_tools"`），可在同一 Agent 上并存多个独立激活器实例。
   - `Prompt()` 向 System Prompt 注入静态的 `<available_tools>` XML 目录与激活指引，运行期绝不改写 `Request.System`。
-  - 始终暴露 `activate_tools`（参数 `identifiers []string`、`reason string`），支持按精确 Entry ID、大小写不敏感名称或唯一子工具函数名解析目标 Entry，在 `ToolResult` 中返回激活确认与 Entry 的 `Instructions`。
+  - 始终暴露激活引导工具（参数 `identifiers []string`、`reason string`），支持按精确 Entry ID、大小写不敏感名称或唯一子工具函数名解析目标 Entry，在 `ToolResult` 中返回激活确认与 Entry 的 `Instructions`。
 - **基于消息历史的状态推导与内联锚定**：
   - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_tools` `ToolResult`：未激活 Entry 的工具从 `Request.Tools` 中隐藏；已激活 Entry 的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
   - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用候选池中的工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_tools` 激活对应 `ID`。
