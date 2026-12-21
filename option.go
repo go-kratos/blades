@@ -51,12 +51,12 @@ func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 }
 
 // WithSkills adds reusable instructions that the model can load on demand.
-// It is shorthand for WithPlugins(skills.NewPlugin(skillList...)).
+// It is shorthand for WithPlugins(skills.NewPlugin(skillList)).
 func WithSkills(skillList ...skills.Skill) AgentOption {
 	if len(skillList) == 0 {
 		return func(*llmAgent) {}
 	}
-	return WithPlugins(skills.NewPlugin(skillList...))
+	return WithPlugins(skills.NewPlugin(skillList))
 }
 
 // WithPolicy sets the tool invocation policy.

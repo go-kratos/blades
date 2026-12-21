@@ -66,7 +66,7 @@ func (r *Runtime) DisclosureFromMessages(messages []*model.Message) Disclosure {
 		}
 		for _, part := range message.Parts {
 			result, ok := part.(content.ToolResult)
-			if !ok || result.IsError || result.Name != ToolLoadSkillName {
+			if !ok || result.IsError || result.Name != r.toolset.loadToolName() {
 				continue
 			}
 			if name, ok := r.restorableSkill(result.Parts); ok {
@@ -135,7 +135,7 @@ func (d Disclosure) hasLoadedSkill(name string) bool {
 
 // AllowsTool reports whether a tool is visible in this disclosure snapshot.
 func (d Disclosure) AllowsTool(name string) bool {
-	if d.toolset == nil || isCoreToolName(name) {
+	if d.toolset == nil || d.isCoreToolName(name) {
 		return true
 	}
 	if !matchesAllowedPattern(name, d.toolset.gatedToolPatterns) {
@@ -182,7 +182,7 @@ func (d Disclosure) ToolAnchors(allTools []tools.Tool) model.ToolAnchors {
 				continue
 			}
 			name := tool.Spec().Name
-			if name == "" || isCoreToolName(name) {
+			if name == "" || d.isCoreToolName(name) {
 				continue
 			}
 			if _, claimed := seenTools[name]; claimed {
@@ -276,11 +276,9 @@ func uniqueSortedPatterns(patterns []string) []string {
 	return result
 }
 
-func isCoreToolName(name string) bool {
-	switch name {
-	case ToolListSkillsName, ToolLoadSkillName, ToolLoadSkillResourceName:
-		return true
-	default:
-		return false
+func (d Disclosure) isCoreToolName(name string) bool {
+	if d.toolset == nil {
+		return name == DefaultListSkillsToolName || name == DefaultLoadSkillToolName || name == DefaultLoadSkillResourceToolName
 	}
+	return name == d.toolset.listToolName() || name == d.toolset.loadToolName() || name == d.toolset.loadResourceToolName()
 }

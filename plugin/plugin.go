@@ -29,6 +29,9 @@ func NewBase(name string) Base {
 // Name returns the plugin identifier.
 func (b Base) Name() string { return b.name }
 
+// SetName updates the embedded plugin identifier (typically inside a WithName option).
+func (b *Base) SetName(name string) { b.name = name }
+
 // Validator is an optional interface implemented by plugins that validate
 // configuration during blades.NewAgent or blades.Fork.
 type Validator interface {

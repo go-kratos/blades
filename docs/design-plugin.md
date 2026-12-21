@@ -129,7 +129,7 @@ type TurnPlanner interface {
 
 为降低自定义插件编写成本，`plugin/` 同时提供：
 
-- **`plugin.Base`**：可嵌入的基础结构体（提供 `Name()`），结构体插件只需实现所需的可选接口。
+- **`plugin.Base`**：可嵌入的基础结构体（提供 `Name()` 与 `SetName(name)`），所有内建/嵌入式插件统一提供 `DefaultPluginName` 与 `WithName(name)` 选项，允许在同一 Agent 上挂载多个命名实例。
 - **`plugin.New(name, opts...)`**：函数式构造器（`WithInstruction`、`WithPrompt`、`WithTools`、`WithResolver`、`WithPolicy`、`WithHook`、`WithTurnPlanner`、`WithValidator`），数行代码即可把一组工具、提示词、策略与生命周期钩子封装为独立插件。
 - **`plugin.ChainResolvers(resolvers...)`**：组合多个 `tools.Resolver`（保留 `tools.DynamicResolver` 能力；当某个 Resolver 返回 `tools.ErrResolveFeedback` 时，仅在后续 Resolver 均未命中该工具时才将引导错误返回给模型）。
 
@@ -184,10 +184,11 @@ func SerializeBy(t Tool, arg string) Tool
 
 #### 4. `skills/` 迁移为标准 Plugin
 
-`skills/` 保持顶层包路径 `github.com/go-kratos/blades/skills` 与现有全部公开 API 不变，新增 `skills.NewPlugin(skillList ...Skill) *Plugin`：
+`skills/` 保持顶层包路径 `github.com/go-kratos/blades/skills` 与现有全部公开 API 不变，新增 `skills.NewPlugin(skillList []Skill, opts ...Option) *Plugin`：
 
-- 实现 `Plugin`（`Name() == "skills"`）、`Validator`、`Merger`、`Runner`、`PromptProvider`、`ToolProvider`、`TurnPlanner`。
-- 根包 `agent.go`、`context_builder.go`、`agent_loop.go`、`fork.go` 移除所有 `skills` 字段与导入；`option.go` 中的 `blades.WithSkills(skillList...)` 简化为 `WithPlugins(skills.NewPlugin(skillList...))`。
+- 嵌入 `plugin.Base` 并支持 `skills.WithName`、`skills.WithListToolName`、`skills.WithLoadToolName`、`skills.WithLoadResourceToolName` 与 `skills.WithSystemInstruction`。
+- 实现 `Plugin`（默认 `Name() == "skills"`）、`Validator`、`Merger`、`Runner`、`PromptProvider`、`ToolProvider`、`TurnPlanner`。
+- 根包 `agent.go`、`context_builder.go`、`agent_loop.go`、`fork.go` 移除所有 `skills` 字段与导入；`option.go` 中的 `blades.WithSkills(skillList...)` 简化为 `WithPlugins(skills.NewPlugin(skillList))`。
 
 #### 5. `plugin/activator`（LobeHub 风格按需工具激活插件）
 

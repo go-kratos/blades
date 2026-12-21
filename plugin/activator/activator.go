@@ -134,6 +134,7 @@ func WithAnchorInstructions(enabled bool) Option {
 
 // Plugin implements LobeHub-style on-demand tool discovery and activation.
 type Plugin struct {
+	plugin.Base
 	cfg            config
 	rawEntries     []Entry
 	entries        []compiledEntry
@@ -165,9 +166,9 @@ var (
 	_ plugin.TurnPlanner    = (*Plugin)(nil)
 )
 
-// NewPlugin creates an on-demand activator plugin with default options.
-func NewPlugin(entries ...Entry) *Plugin {
-	return New(entries)
+// NewPlugin creates an on-demand activator plugin with optional customization.
+func NewPlugin(entries []Entry, opts ...Option) *Plugin {
+	return New(entries, opts...)
 }
 
 func defaultConfig() config {
@@ -190,6 +191,7 @@ func New(entries []Entry, opts ...Option) *Plugin {
 
 func compilePlugin(entries []Entry, cfg config) *Plugin {
 	p := &Plugin{
+		Base:           plugin.NewBase(DefaultPluginName),
 		cfg:            cfg,
 		rawEntries:     slices.Clone(entries),
 		entryByID:      make(map[string]compiledEntry, len(entries)),
@@ -200,9 +202,11 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 
 	p.cfg.name = strings.TrimSpace(cfg.name)
 	if p.cfg.name == "" {
+		p.SetName("")
 		p.err = errors.New("activator: plugin name must not be empty")
 		return p
 	}
+	p.SetName(p.cfg.name)
 	p.cfg.toolName = strings.TrimSpace(cfg.toolName)
 	if p.cfg.toolName == "" {
 		p.err = errors.New("activator: tool name must not be empty")
@@ -352,10 +356,10 @@ func buildSystemInstruction(cfg config, entries []Entry) string {
 
 // Name returns the configured plugin identifier (defaults to DefaultPluginName, "activator").
 func (p *Plugin) Name() string {
-	if p == nil || p.cfg.name == "" {
+	if p == nil {
 		return DefaultPluginName
 	}
-	return p.cfg.name
+	return p.Base.Name()
 }
 
 // ToolName returns the configured activation tool name (defaults to DefaultToolName, "activate_tools").

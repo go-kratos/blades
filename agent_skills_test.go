@@ -27,7 +27,7 @@ func TestForkMergesSkillsPlugins(t *testing.T) {
 
 	base, err := NewAgent("base", WithModel(testProvider{name: "test"}), WithSkills(first))
 	require.NoError(t, err)
-	forked, err := Fork(base, WithPlugins(skills.NewPlugin(second)))
+	forked, err := Fork(base, WithPlugins(skills.NewPlugin([]skills.Skill{second})))
 	require.NoError(t, err)
 
 	fork := forked.(*llmAgent)

@@ -41,21 +41,21 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	}
 	baselinePing := &countedSkillTool{name: "ping"}
 
-	actPlugin := activator.NewPlugin(
-		activator.Entry{
+	actPlugin := activator.NewPlugin([]activator.Entry{
+		{
 			ID:           "github",
 			Name:         "GitHub",
 			Description:  "GitHub repository, PR, and issue operations",
 			Instructions: "Always target go-kratos/blades unless told otherwise.",
 			Tools:        []tools.Tool{ghListPRs},
 		},
-		activator.Entry{
+		{
 			ID:          "slack",
 			Name:        "Slack",
 			Description: "Post notifications to Slack channels",
 			Tools:       []tools.Tool{slackPost},
 		},
-	)
+	})
 
 	// Turn 1: LLM prematurely calls github_list_prs without activating -> receives ErrResolveFeedback!
 	// Turn 2: LLM calls activate_tools(["github"]) -> unlocks github_list_prs!
@@ -144,9 +144,9 @@ func TestAgentActivatorRejectsSameWaveCallAndWrapsWholePlugin(t *testing.T) {
 		plugin.WithHook(&afterToolFlagHook{ran: &hookSawEnd}),
 	)
 
-	actPlugin := activator.NewPlugin(
+	actPlugin := activator.NewPlugin([]activator.Entry{
 		activator.EntryFromPlugin(wrappedPlugin, "Workspace file read/write tools"),
-	)
+	})
 
 	// Wave 1 tries to call activate_tools AND fs_write in the SAME parallel wave -> fs_write rejected!
 	// Wave 2 calls fs_write (allowed) and fs_rm_root (denied by wrappedPlugin's policy!).
@@ -206,13 +206,13 @@ func TestAgentSkillsAndActivatorComposeAndRespectCompaction(t *testing.T) {
 	sqlExplain := &countedSkillTool{name: "sql_explain"}
 	ghComment := &countedSkillTool{name: "gh_comment_pr"}
 
-	actPlugin := activator.NewPlugin(
-		activator.Entry{
+	actPlugin := activator.NewPlugin([]activator.Entry{
+		{
 			ID:          "github",
 			Description: "Comment on GitHub PRs",
 			Tools:       []tools.Tool{ghComment},
 		},
-	)
+	})
 
 	// Pre-populate session with an old activate_tools result that compaction will drop,
 	// followed by a recent load_skill result that survives compaction.

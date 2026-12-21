@@ -14,22 +14,43 @@ import (
 )
 
 const (
-	// ToolListSkillsName is the tool used to inspect the current catalog.
-	ToolListSkillsName = "list_skills"
-	// ToolLoadSkillName is the tool used to load full instructions.
-	ToolLoadSkillName = "load_skill"
-	// ToolLoadSkillResourceName is the tool used to load an optional skill resource.
-	ToolLoadSkillResourceName = "load_skill_resource"
+	// DefaultListSkillsToolName is the default tool name used to inspect the current catalog.
+	DefaultListSkillsToolName = "list_skills"
+	// DefaultLoadSkillToolName is the default tool name used to load full instructions.
+	DefaultLoadSkillToolName = "load_skill"
+	// DefaultLoadSkillResourceToolName is the default tool name used to load an optional skill resource.
+	DefaultLoadSkillResourceToolName = "load_skill_resource"
+
+	// ToolListSkillsName aliases DefaultListSkillsToolName.
+	ToolListSkillsName = DefaultListSkillsToolName
+	// ToolLoadSkillName aliases DefaultLoadSkillToolName.
+	ToolLoadSkillName = DefaultLoadSkillToolName
+	// ToolLoadSkillResourceName aliases DefaultLoadSkillResourceToolName.
+	ToolLoadSkillResourceName = DefaultLoadSkillResourceToolName
 )
 
-type skillEntry struct {
-	skill       Skill
-	frontmatter Frontmatter
-	resources   Resources
+type toolsetConfig struct {
+	listToolName         string
+	loadToolName         string
+	loadResourceToolName string
+	systemInstruction    string
+	customInstruction    bool
 }
+
+func defaultToolsetConfig() toolsetConfig {
+	return toolsetConfig{
+		listToolName:         DefaultListSkillsToolName,
+		loadToolName:         DefaultLoadSkillToolName,
+		loadResourceToolName: DefaultLoadSkillResourceToolName,
+	}
+}
+
+// ToolsetOption configures a skill Toolset.
+type ToolsetOption func(*toolsetConfig)
 
 // Toolset exposes progressive skill discovery as regular Blades tools.
 type Toolset struct {
+	cfg                 toolsetConfig
 	skills              []Skill
 	skillByName         map[string]skillEntry
 	toolPatternsBySkill map[string][]string
@@ -38,8 +59,29 @@ type Toolset struct {
 }
 
 // NewToolset validates skills and creates their prompt catalog and tools.
-func NewToolset(skillList []Skill) (*Toolset, error) {
+func NewToolset(skillList []Skill, opts ...ToolsetOption) (*Toolset, error) {
+	cfg := defaultToolsetConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return newToolsetWithConfig(skillList, cfg)
+}
+
+func newToolsetWithConfig(skillList []Skill, cfg toolsetConfig) (*Toolset, error) {
+	cfg.listToolName = strings.TrimSpace(cfg.listToolName)
+	cfg.loadToolName = strings.TrimSpace(cfg.loadToolName)
+	cfg.loadResourceToolName = strings.TrimSpace(cfg.loadResourceToolName)
+	if cfg.listToolName == "" || cfg.loadToolName == "" || cfg.loadResourceToolName == "" {
+		return nil, fmt.Errorf("skills: tool names must not be empty")
+	}
+	if cfg.listToolName == cfg.loadToolName || cfg.listToolName == cfg.loadResourceToolName || cfg.loadToolName == cfg.loadResourceToolName {
+		return nil, fmt.Errorf("skills: tool names %q, %q, and %q must be distinct", cfg.listToolName, cfg.loadToolName, cfg.loadResourceToolName)
+	}
+
 	toolset := &Toolset{
+		cfg:                 cfg,
 		skills:              make([]Skill, 0, len(skillList)),
 		skillByName:         make(map[string]skillEntry, len(skillList)),
 		toolPatternsBySkill: make(map[string][]string, len(skillList)),
@@ -74,12 +116,48 @@ func NewToolset(skillList []Skill) (*Toolset, error) {
 	if len(toolset.skills) == 0 {
 		return toolset, nil
 	}
-	toolset.instruction = strings.Join([]string{
-		DefaultSystemInstruction,
-		FormatSkillsAsXML(toolset.skills),
-	}, "\n\n")
+	toolset.instruction = buildSkillToolsetInstruction(cfg, toolset.skills)
 	toolset.gatedToolPatterns = uniqueSortedPatterns(toolset.gatedToolPatterns)
 	return toolset, nil
+}
+
+type skillEntry struct {
+	skill       Skill
+	frontmatter Frontmatter
+	resources   Resources
+}
+
+func buildSkillToolsetInstruction(cfg toolsetConfig, skillList []Skill) string {
+	catalog := FormatSkillsAsXML(skillList)
+	header := defaultSystemInstruction(cfg.loadToolName, cfg.loadResourceToolName)
+	if cfg.customInstruction {
+		header = strings.TrimSpace(cfg.systemInstruction)
+	}
+	if header == "" {
+		return catalog
+	}
+	return header + "\n\n" + catalog
+}
+
+func (t *Toolset) listToolName() string {
+	if t == nil || t.cfg.listToolName == "" {
+		return DefaultListSkillsToolName
+	}
+	return t.cfg.listToolName
+}
+
+func (t *Toolset) loadToolName() string {
+	if t == nil || t.cfg.loadToolName == "" {
+		return DefaultLoadSkillToolName
+	}
+	return t.cfg.loadToolName
+}
+
+func (t *Toolset) loadResourceToolName() string {
+	if t == nil || t.cfg.loadResourceToolName == "" {
+		return DefaultLoadSkillResourceToolName
+	}
+	return t.cfg.loadResourceToolName
 }
 
 // Tools returns core skill tools with fresh disclosure state.
@@ -120,7 +198,7 @@ type listSkillsTool struct{ runtime *Runtime }
 
 func (t listSkillsTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        ToolListSkillsName,
+		Name:        t.runtime.toolset.listToolName(),
 		Description: "List the skills available to this agent with their names and descriptions.",
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
@@ -157,7 +235,7 @@ type loadSkillTool struct{ runtime *Runtime }
 
 func (t loadSkillTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        ToolLoadSkillName,
+		Name:        t.runtime.toolset.loadToolName(),
 		Description: "Load the complete instructions and resource index for one relevant skill.",
 		InputSchema: &jsonschema.Schema{
 			Type:     "object",
@@ -206,7 +284,7 @@ type loadSkillResourceTool struct {
 
 func (t loadSkillResourceTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        ToolLoadSkillResourceName,
+		Name:        t.runtime.toolset.loadResourceToolName(),
 		Description: "Load a file referenced by a previously loaded skill.",
 		InputSchema: &jsonschema.Schema{
 			Type:     "object",

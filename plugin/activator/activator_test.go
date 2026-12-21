@@ -31,23 +31,23 @@ func (t dummyTool) Handle(_ context.Context, _ json.RawMessage) (*tools.Result, 
 func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	t.Parallel()
 
-	assert.ErrorContains(t, activator.NewPlugin(activator.Entry{}).Validate(), "entry ID must not be empty")
-	assert.ErrorContains(t, activator.New([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithName("  ")).Validate(), "plugin name must not be empty")
-	assert.ErrorContains(t, activator.New([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithToolName("")).Validate(), "tool name must not be empty")
-	assert.ErrorContains(t, activator.NewPlugin(activator.Entry{ID: "empty"}).Validate(), "must declare at least one tool")
-	assert.ErrorContains(t, activator.NewPlugin(
-		activator.Entry{ID: "a", Tools: []tools.Tool{dummyTool{name: "shared"}}},
-		activator.Entry{ID: "b", Tools: []tools.Tool{dummyTool{name: "shared"}}},
-	).Validate(), `claimed by both "a" and "b"`)
+	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{}}).Validate(), "entry ID must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithName("  ")).Validate(), "plugin name must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithToolName("")).Validate(), "tool name must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "empty"}}).Validate(), "must declare at least one tool")
+	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{
+		{ID: "a", Tools: []tools.Tool{dummyTool{name: "shared"}}},
+		{ID: "b", Tools: []tools.Tool{dummyTool{name: "shared"}}},
+	}).Validate(), `claimed by both "a" and "b"`)
 
-	p := activator.NewPlugin(
-		activator.Entry{
+	p := activator.NewPlugin([]activator.Entry{
+		{
 			ID:          "github",
 			Name:        "GitHub <Cloud>",
 			Description: "PRs & Issues",
 			Tools:       []tools.Tool{dummyTool{name: "gh_pr_list"}},
 		},
-	)
+	})
 	require.NoError(t, p.Validate())
 
 	parts, err := p.Prompt().Build(context.Background())
@@ -136,8 +136,8 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 func TestActivatorFromToolsAndMerge(t *testing.T) {
 	t.Parallel()
 
-	p1 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t1", desc: "Tool 1"})...)
-	p2 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t2", desc: "Tool 2"})...)
+	p1 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t1", desc: "Tool 1"}))
+	p2 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t2", desc: "Tool 2"}))
 	merged, err := p1.Merge(p2)
 	require.NoError(t, err)
 

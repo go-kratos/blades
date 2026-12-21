@@ -412,3 +412,37 @@ func TestDisclosureToolAnchorsTracksFirstUnlockingCallID(t *testing.T) {
 		ToolNames:       []string{"chart_render"},
 	}, anchors.Anchors[1])
 }
+
+func TestSkillsPluginCustomNameAndToolNames(t *testing.T) {
+	t.Parallel()
+
+	skill, err := New(
+		Frontmatter{Name: "ops-runbook", Description: "Ops workflow.", AllowedTools: "kubectl_get"},
+		"Use kubectl_get.",
+		Resources{},
+	)
+	require.NoError(t, err)
+
+	assert.ErrorContains(t, NewPlugin([]Skill{skill}, WithName("  ")).Validate(), "plugin name must not be empty")
+	assert.ErrorContains(t, NewPlugin([]Skill{skill}, WithListToolName("dup"), WithLoadToolName("dup")).Validate(), "must be distinct")
+
+	p := NewPlugin(
+		[]Skill{skill},
+		WithName("ops-skills"),
+		WithListToolName("list_ops_skills"),
+		WithLoadToolName("load_ops_skill"),
+		WithLoadResourceToolName("load_ops_resource"),
+	)
+	require.NoError(t, p.Validate())
+	assert.Equal(t, "ops-skills", p.Name())
+	assert.Equal(t, "list_ops_skills", p.ListToolName())
+	assert.Equal(t, "load_ops_skill", p.LoadToolName())
+	assert.Equal(t, "load_ops_resource", p.LoadResourceToolName())
+	assert.Contains(t, p.Toolset().Instruction(), "Call load_ops_skill before using a relevant skill")
+
+	toolsList := p.Tools()
+	require.Len(t, toolsList, 3)
+	assert.Equal(t, "list_ops_skills", toolsList[0].Spec().Name)
+	assert.Equal(t, "load_ops_skill", toolsList[1].Spec().Name)
+	assert.Equal(t, "load_ops_resource", toolsList[2].Spec().Name)
+}
