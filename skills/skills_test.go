@@ -354,3 +354,61 @@ func skillTestToolNames(toolList []tools.Tool) []string {
 	}
 	return names
 }
+
+func TestDisclosureToolAnchorsTracksFirstUnlockingCallID(t *testing.T) {
+	t.Parallel()
+
+	sqlSkill, err := New(
+		Frontmatter{Name: "analytics", Description: "Run SQL analytics.", AllowedTools: "sql_*"},
+		"Use sql_query.",
+		Resources{},
+	)
+	require.NoError(t, err)
+	chartSkill, err := New(
+		Frontmatter{Name: "reporting", Description: "Render charts.", AllowedTools: "sql_query, chart_render"},
+		"Use chart_render.",
+		Resources{},
+	)
+	require.NoError(t, err)
+
+	toolset, err := NewToolset([]Skill{sqlSkill, chartSkill})
+	require.NoError(t, err)
+	runtime := toolset.NewRuntime()
+	allTools := append([]tools.Tool{
+		namedSkillTestTool("search"),
+		namedSkillTestTool("sql_query"),
+		namedSkillTestTool("chart_render"),
+	}, runtime.Tools()...)
+
+	loadSQL, err := runtime.Tools()[1].Handle(context.Background(), json.RawMessage(`{"name":"analytics"}`))
+	require.NoError(t, err)
+	loadChart, err := runtime.Tools()[1].Handle(context.Background(), json.RawMessage(`{"name":"reporting"}`))
+	require.NoError(t, err)
+
+	history := []*model.Message{
+		{
+			Role: model.RoleTool,
+			Parts: []content.Part{content.ToolResult{
+				ID: "call_1", Name: ToolLoadSkillName, Parts: loadSQL.Parts,
+			}},
+		},
+		{
+			Role: model.RoleTool,
+			Parts: []content.Part{content.ToolResult{
+				ID: "call_2", Name: ToolLoadSkillName, Parts: loadChart.Parts,
+			}},
+		},
+	}
+
+	disclosure := runtime.DisclosureFromMessages(history)
+	anchors := disclosure.ToolAnchors(allTools)
+	require.Len(t, anchors.Anchors, 2)
+	assert.Equal(t, model.ToolAnchor{
+		AfterToolCallID: "call_1",
+		ToolNames:       []string{"sql_query"},
+	}, anchors.Anchors[0])
+	assert.Equal(t, model.ToolAnchor{
+		AfterToolCallID: "call_2",
+		ToolNames:       []string{"chart_render"},
+	}, anchors.Anchors[1])
+}

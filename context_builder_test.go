@@ -81,3 +81,63 @@ func (p testProvider) Name() string {
 func testTextMessage(role model.Role, text string) *model.Message {
 	return &model.Message{Role: role, Parts: []content.Part{content.Text{Text: text}}}
 }
+
+type stubDynamicResolver struct {
+	turnTools []tools.Tool
+	turnCalls int
+}
+
+func (r *stubDynamicResolver) List(context.Context) ([]tools.Tool, error) {
+	return nil, nil
+}
+
+func (r *stubDynamicResolver) ListTurn(context.Context) ([]tools.Tool, error) {
+	r.turnCalls++
+	return r.turnTools, nil
+}
+
+func (r *stubDynamicResolver) Resolve(_ context.Context, name string) (tools.Tool, error) {
+	for _, t := range r.turnTools {
+		if t.Spec().Name == name {
+			return t, nil
+		}
+	}
+	return nil, nil
+}
+
+type dynamicNamedTool string
+
+func (t dynamicNamedTool) Spec() tools.ToolSpec {
+	return tools.ToolSpec{Name: string(t), Description: string(t)}
+}
+
+func (dynamicNamedTool) Handle(context.Context, json.RawMessage) (*tools.Result, error) {
+	return tools.TextResult("ok"), nil
+}
+
+func TestContextBuilderRefreshesDynamicResolverPerTurn(t *testing.T) {
+	t.Parallel()
+
+	dyn := &stubDynamicResolver{
+		turnTools: []tools.Tool{dynamicNamedTool("activate_tools")},
+	}
+	agent := &llmAgent{
+		provider: testProvider{name: "test-model"},
+		tools:    []tools.Tool{contextBuilderTool{}},
+		resolver: dyn,
+	}
+	sess := session.NewSession(session.WithMessages(testTextMessage(model.RoleUser, "hi")))
+
+	req1, err := contextBuilder{agent: agent, sess: sess}.Build(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lookup", "activate_tools"}, []string{req1.Tools[0].Name, req1.Tools[1].Name})
+
+	dyn.turnTools = []tools.Tool{dynamicNamedTool("activate_tools"), dynamicNamedTool("sql_query")}
+	req2, err := contextBuilder{agent: agent, sess: sess}.Build(context.Background())
+	require.NoError(t, err)
+	require.Len(t, req2.Tools, 3)
+	assert.Equal(t, []string{"lookup", "activate_tools", "sql_query"}, []string{
+		req2.Tools[0].Name, req2.Tools[1].Name, req2.Tools[2].Name,
+	})
+	assert.Equal(t, 2, dyn.turnCalls)
+}

@@ -148,9 +148,17 @@ type Resolver interface {
     List(ctx context.Context) ([]Tool, error)
     Resolve(ctx context.Context, name string) (Tool, error)
 }
+
+// DynamicResolver 是可选扩展接口：可见工具集在单次 Agent.Run 的多个 turn 间动态变化时实现。
+type DynamicResolver interface {
+    Resolver
+    ListTurn(ctx context.Context) ([]Tool, error)
+}
 ```
 
-`List` 返回当前运行时可见工具集合；`Resolve` 按名称解析单个工具。解析失败应返回普通 Go error，由调用侧使用 `errors.Is` / `errors.As` 判断。静态工具通常直接通过根包 `WithTools` 注入；MCP、registry 等动态来源可以提供自己的 `Resolver` 并通过 `WithToolsResolver` 接入。
+`List` 返回 `Agent.Run` 启动时的可见工具集合；若 `Resolver` 同时实现 `DynamicResolver`，`contextBuilder` 与 `agentLoop` 会在每个模型 turn 调用 `ListTurn(ctx)` 刷新当轮可见工具集（静态 `Resolver` 保持只在 `Run()` 启动时解析一次）。
+
+`Resolve` 按名称解析单个工具。当模型提前调用尚未激活的延迟工具时，`Resolve` 可返回 `&tools.ErrResolveFeedback{Message: "..."}`（通过 `tools.IsResolveFeedback(err)` 识别）：默认执行器会将其透传为 `IsError: true` 的工具结果消息（替代通用的 `"tool not found: <name>"`），以便模型按指引先调用激活工具。其它解析失败仍回退为通用 `"tool not found"`。静态工具通常直接通过根包 `WithTools` 注入；MCP、registry 等动态来源可以提供自己的 `Resolver` / `DynamicResolver` 并通过 `WithToolsResolver` 接入。
 
 `ToolFilter`（见第 4 节）与 `Resolver` 组合即可表达"按 policy / 模型能力裁剪运行时可见工具"的诉求。
 

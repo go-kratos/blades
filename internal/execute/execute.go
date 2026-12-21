@@ -34,7 +34,8 @@ func NewRuntime(allTools []tools.Tool, resolver tools.Resolver, p policy.Policy)
 
 // Tool returns a resolved tool by name.
 func (r Runtime) Tool(ctx context.Context, name string) tools.Tool {
-	return r.resolveTool(ctx, name)
+	tool, _ := r.resolveTool(ctx, name)
+	return tool
 }
 
 // Call executes one tool call with policy checks and normalized errors.
@@ -67,19 +68,22 @@ func toolsByName(allTools []tools.Tool) map[string]tools.Tool {
 	return toolMap
 }
 
-func (r Runtime) resolveTool(ctx context.Context, name string) tools.Tool {
+func (r Runtime) resolveTool(ctx context.Context, name string) (tools.Tool, error) {
 	r.mu.Lock()
 	tool := r.tools[name]
 	r.mu.Unlock()
 	if tool != nil {
-		return tool
+		return tool, nil
 	}
 	if r.resolver == nil {
-		return nil
+		return nil, nil
 	}
 	tool, err := r.resolver.Resolve(ctx, name)
-	if err != nil || tool == nil {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if tool == nil {
+		return nil, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -87,12 +91,23 @@ func (r Runtime) resolveTool(ctx context.Context, name string) tools.Tool {
 	if specName := tool.Spec().Name; specName != "" {
 		r.tools[specName] = tool
 	}
-	return tool
+	return tool, nil
 }
 
 func (r Runtime) executeSingle(ctx context.Context, call content.ToolUse) Result {
-	tool := r.resolveTool(ctx, call.Name)
+	tool, resolveErr := r.resolveTool(ctx, call.Name)
 	if tool == nil {
+		if feedback, ok := tools.IsResolveFeedback(resolveErr); ok && feedback.Message != "" {
+			return Result{
+				ToolResult: content.ToolResult{
+					ID:      call.ID,
+					Name:    call.Name,
+					Parts:   []content.Part{content.Text{Text: feedback.Message}},
+					IsError: true,
+				},
+				Err: resolveErr,
+			}
+		}
 		err := errors.New("tool not found: " + call.Name)
 		return Result{
 			ToolResult: content.ToolResult{ID: call.ID, Name: call.Name, Parts: []content.Part{content.Text{Text: "tool not found: " + call.Name}}, IsError: true},

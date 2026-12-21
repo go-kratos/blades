@@ -40,3 +40,23 @@ func IsHandoff(err error) (*ErrHandoff, bool) {
 	}
 	return nil, false
 }
+
+// ErrResolveFeedback may be returned by tools.Resolver.Resolve to surface an
+// actionable model-facing message (e.g. instructions to activate a deferred tool)
+// instead of the generic "tool not found" error.
+type ErrResolveFeedback struct {
+	Message string
+}
+
+func (e *ErrResolveFeedback) Error() string {
+	return e.Message
+}
+
+// IsResolveFeedback checks if an error is an actionable resolver feedback signal.
+func IsResolveFeedback(err error) (*ErrResolveFeedback, bool) {
+	var e *ErrResolveFeedback
+	if errors.As(err, &e) {
+		return e, true
+	}
+	return nil, false
+}

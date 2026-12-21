@@ -20,6 +20,14 @@ type contextBuilder struct {
 }
 
 func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
+	allTools, err := b.resolveAllTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.buildWithTools(ctx, allTools)
+}
+
+func (b contextBuilder) buildWithTools(ctx context.Context, allTools []tools.Tool) (*model.Request, error) {
 	msgs, err := b.sess.Messages(ctx)
 	if err != nil {
 		return nil, err
@@ -39,9 +47,9 @@ func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
 		return nil, err
 	}
 
-	visibleTools := b.allTools
+	visibleTools := allTools
 	if b.skills != nil {
-		visibleTools = b.skills.DisclosureFromMessages(msgs).FilterTools(b.allTools)
+		visibleTools = b.skills.DisclosureFromMessages(msgs).FilterTools(allTools)
 	}
 	req := &model.Request{
 		Model:    b.agent.provider.Name(),
@@ -62,9 +70,33 @@ func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
 	req.Messages = msgs
 	if b.skills != nil {
 		disclosure := b.skills.DisclosureFromMessages(msgs)
-		req.Tools = specsFromTools(disclosure.FilterTools(b.allTools))
+		req.Tools = specsFromTools(disclosure.FilterTools(allTools))
+		if anchors := disclosure.ToolAnchors(allTools); len(anchors.Anchors) > 0 {
+			req.Options = append(req.Options, anchors)
+		}
 	}
 	return req, nil
+}
+
+func (b contextBuilder) resolveAllTools(ctx context.Context) ([]tools.Tool, error) {
+	if b.agent == nil {
+		return b.allTools, nil
+	}
+	dyn, ok := b.agent.resolver.(tools.DynamicResolver)
+	if !ok {
+		return b.allTools, nil
+	}
+	resolved, err := dyn.ListTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allTools := make([]tools.Tool, 0, len(b.agent.tools)+len(resolved))
+	allTools = append(allTools, b.agent.tools...)
+	allTools = append(allTools, resolved...)
+	if b.skills != nil {
+		allTools = append(allTools, b.skills.Tools()...)
+	}
+	return allTools, nil
 }
 
 func (b contextBuilder) compactIfNeeded(ctx context.Context, req *model.Request) ([]*model.Message, error) {

@@ -390,12 +390,21 @@ func (l *agentLoop) runModelCall() (*model.Response, error) {
 }
 
 func (l *agentLoop) buildRequest(ctx context.Context) (*model.Request, error) {
-	request, err := contextBuilder{
+	builder := contextBuilder{
 		agent:    l.agent,
 		sess:     l.sess,
 		allTools: l.allTools,
 		skills:   l.skillRuntime,
-	}.Build(ctx)
+	}
+	allTools, err := builder.resolveAllTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	l.allTools = allTools
+	builder.allTools = allTools
+	// Avoid invoking DynamicResolver.ListTurn twice in one turn: pass a builder
+	// whose allTools are already refreshed for this turn.
+	request, err := builder.buildWithTools(ctx, allTools)
 	if err != nil {
 		return nil, err
 	}

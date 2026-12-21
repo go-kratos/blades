@@ -24,6 +24,7 @@ const (
 type CacheHint struct {
 	Scope CacheScope
 	TTL   time.Duration
+	Key   string // Optional sticky cache routing key (e.g. OpenAI prompt_cache_key).
 }
 
 func (CacheHint) option() {}
@@ -98,6 +99,8 @@ func optionKey(o Option) string {
 		return "sampling"
 	case ParallelToolCalls:
 		return "parallel_tool_calls"
+	case ToolAnchors:
+		return "tool_anchors"
 	default:
 		return "unknown"
 	}

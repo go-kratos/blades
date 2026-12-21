@@ -9,6 +9,7 @@ require (
 )
 
 require (
+	github.com/go-kratos/feature v0.0.0-20230724160043-79ea0633def6 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/jsonschema-go v0.3.0 // indirect

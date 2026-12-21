@@ -391,6 +391,7 @@ func (c *skillRequestCapture) BeforeModel(_ context.Context, request *model.Requ
 	copyRequest := *request
 	copyRequest.Messages = append([]*model.Message(nil), request.Messages...)
 	copyRequest.Tools = append([]tools.ToolSpec(nil), request.Tools...)
+	copyRequest.Options = append([]model.Option(nil), request.Options...)
 	c.requests = append(c.requests, &copyRequest)
 	return nil
 }
@@ -421,4 +422,85 @@ func (t *countedSkillTool) Spec() tools.ToolSpec {
 func (t *countedSkillTool) Handle(context.Context, json.RawMessage) (*tools.Result, error) {
 	t.calls.Add(1)
 	return tools.TextResult("ok"), nil
+}
+
+func TestAgentEmitsSkillToolAnchorsAndFallsBackOnCompaction(t *testing.T) {
+	t.Parallel()
+
+	analyticsSkill, err := skills.New(
+		skills.Frontmatter{
+			Name:         "analytics",
+			Description:  "SQL analytics workflow.",
+			AllowedTools: "sql_query",
+		},
+		"Use sql_query to inspect analytics tables.",
+		skills.Resources{},
+	)
+	require.NoError(t, err)
+	chartSkill, err := skills.New(
+		skills.Frontmatter{
+			Name:         "charts",
+			Description:  "Chart rendering workflow.",
+			AllowedTools: "chart_render",
+		},
+		"Use chart_render to visualize results.",
+		skills.Resources{},
+	)
+	require.NoError(t, err)
+
+	searchTool := &countedSkillTool{name: "search"}
+	sqlTool := &countedSkillTool{name: "sql_query"}
+	chartTool := &countedSkillTool{name: "chart_render"}
+
+	provider := dummyprovider.New(
+		dummyprovider.ToolUseResponse("call_skill_1", skills.ToolLoadSkillName, json.RawMessage(`{"name":"analytics"}`)),
+		dummyprovider.ToolUseResponse("call_skill_2", skills.ToolLoadSkillName, json.RawMessage(`{"name":"charts"}`)),
+		dummyprovider.TextResponse("Ready to analyze and chart."),
+	)
+	capture := &skillRequestCapture{}
+	agent, err := blades.NewAgent(
+		"assistant",
+		blades.WithModel(provider),
+		blades.WithTools(searchTool, sqlTool, chartTool),
+		blades.WithSkills(analyticsSkill, chartSkill),
+		blades.WithHooks(capture),
+	)
+	require.NoError(t, err)
+
+	_, err = collectAllAgentOutputs(context.Background(), agent, promptInputs("Prepare analytics and charts"))
+	require.NoError(t, err)
+
+	requests := capture.Requests()
+	require.Len(t, requests, 3)
+
+	// Step 1: before load_skill, no ToolAnchors option and baseline has only search + 3 core skill tools.
+	baseline0, byMsg0, _ := model.ResolveToolAnchors(requests[0])
+	assert.Nil(t, byMsg0)
+	assert.Equal(t, []string{
+		"search",
+		skills.ToolListSkillsName,
+		skills.ToolLoadSkillName,
+		skills.ToolLoadSkillResourceName,
+	}, toolNames(baseline0))
+
+	// Step 2: after loading analytics, baseline tools[] stays identical while sql_query anchors at call_skill_1.
+	baseline1, byMsg1, notice1 := model.ResolveToolAnchors(requests[1])
+	assert.Equal(t, toolNames(baseline0), toolNames(baseline1))
+	assert.Equal(t, model.DefaultIncrementalToolsNotice, notice1)
+	require.Len(t, byMsg1, 1)
+
+	// Step 3: after loading charts, baseline tools[] STILL stays identical and both anchors resolve cleanly.
+	baseline2, byMsg2, _ := model.ResolveToolAnchors(requests[2])
+	assert.Equal(t, toolNames(baseline0), toolNames(baseline2))
+	require.Len(t, byMsg2, 2)
+
+	// Simulate partial compaction slicing off the assistant ToolUse for call_skill_1 while keeping its ToolResult:
+	// call_skill_1 must fall back to baseline while surviving call_skill_2 stays anchored inline.
+	partiallyCompacted := *requests[2]
+	// requests[2].Messages = [0:user, 1:assistant(call_skill_1), 2:tool(call_skill_1), 3:assistant(call_skill_2), 4:tool(call_skill_2)]
+	partiallyCompacted.Messages = append([]*model.Message{requests[2].Messages[0]}, requests[2].Messages[2:]...)
+	fallbackBaseline, fallbackByMsg, _ := model.ResolveToolAnchors(&partiallyCompacted)
+	assert.Contains(t, toolNames(fallbackBaseline), "sql_query")
+	assert.NotContains(t, toolNames(fallbackBaseline), "chart_render")
+	require.Len(t, fallbackByMsg, 1)
 }

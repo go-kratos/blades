@@ -3,6 +3,7 @@ module github.com/go-kratos/blades
 go 1.25.0
 
 require (
+	github.com/go-kratos/feature v0.0.0-20230724160043-79ea0633def6
 	github.com/google/jsonschema-go v0.3.0
 	github.com/google/uuid v1.6.0
 	github.com/stretchr/testify v1.11.1

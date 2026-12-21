@@ -130,6 +130,22 @@ type Option interface { option() }
 type CacheHint struct {
     Scope CacheScope    // System | Message | Tool
     TTL   time.Duration // 0 = provider default
+    Key   string        // optional sticky cache routing key (e.g. OpenAI prompt_cache_key)
+}
+
+// ToolAnchor associates a batch of tools in Request.Tools with the ToolResult
+// call ID that introduced them.
+type ToolAnchor struct {
+    AfterToolCallID string
+    ToolNames       []string
+    Instructions    string
+}
+
+// ToolAnchors hints that newly disclosed tools may be declared inline inside
+// the message stream rather than mutating top-level tools[], preserving cached prefixes.
+type ToolAnchors struct {
+    Anchors []ToolAnchor
+    Notice  string
 }
 
 // ReasoningEffort tunes thinking depth on reasoning models
@@ -160,6 +176,7 @@ type ParallelToolCalls struct {
 }
 
 func (CacheHint) option()          {}
+func (ToolAnchors) option()        {}
 func (ReasoningEffort) option()    {}
 func (ResponseFormat) option()     {}
 func (Sampling) option()           {}
@@ -201,6 +218,17 @@ req := &model.Request{
 
 - `Request` 不含 stream 开关；是否流式由调用方法决定。
 - `Request` 不含 stream/temperature/max_tokens 等顶层字段；采样参数走 `Options` 中的 `Sampling`，保持顶层稳定。
+- `Request.Tools` 始终是当前回合完整可调用工具全集真源。启用内联工具锚定特性门控的 adapter 调用纯结构化的 `model.ResolveToolAnchors(req)` 将 `Request.Tools` 拆分为稳定的顶层 `baseline` 与按消息下标锚定的增量工具批次；若配对的 `ToolUse`/`ToolResult` 因压缩被裁剪或基线为空，则按单锚点或全量自动回退到顶层 `tools[]`。
+
+### 4.2 Provider Feature Gates
+
+所有缓存与内联工具线路行为统一通过 `github.com/go-kratos/feature` 的**实例级 `*feature.Registry`** 显式开启（默认全部关闭），**严禁在 SDK 内嗅探 provider 名称、模型名或 `BaseURL`**：
+
+- `model.FeaturePromptCache`（`"PromptCache"`）：开启 provider 侧提示词缓存映射（如 Anthropic `cache_control` 断点、OpenAI `prompt_cache_key`）。
+- `model.FeatureInlineTools`（`"InlineTools"`）：开启消息流内联增量工具声明（Responses `additional_tools`、Chat `<tools_added>`、Anthropic `inline-tools-2026-09-15` `tool_addition`）。
+- `model.FeatureInlineToolsSearch`（`"InlineToolsSearch"`）：Responses API 客户端合成 `tool_search_call` / `tool_search_output`（`defer_loading: true`）模式；与 `FeatureInlineTools` 同时开启时作为显式覆盖优先生效。
+
+各 `contrib` provider 仅注册并评估自身支持的门控，调用 `model.ApplyFeatures` / `model.ApplyFeatureGates` 时未在该实例注册的门控名会被安全忽略。
 
 ## 5. Response 与 Chunk
 
@@ -400,7 +428,8 @@ Options 处理：
 | `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop` |
 | `ResponseFormat` | `response_format`（`json_schema` / `json_object`） |
 | `ReasoningEffort` | `reasoning_effort`（仅 o-series 模型） |
-| `CacheHint` | 忽略（OpenAI 自动缓存，无显式开关）；或映射到 `prompt_cache_key`（如启用） |
+| `CacheHint` | 默认忽略；开启 `FeaturePromptCache` 且 `CacheHint.Key != ""` 时映射为 `prompt_cache_key` |
+| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时保留 `baseline` 为顶层 `tools[]`，并在锚定 `role=tool` 消息追加 `<tools_added>`（Responses API 则追加 `developer` `additional_tools` 或 `FeatureInlineToolsSearch` 下的合成 `tool_search_call` / `tool_search_output`） |
 
 text 增量：`delta.content` → `content.Text{Text: chunk}`。tool_call 增量：按 `tool_calls[].index` / `id` 累加 `arguments`。
 
@@ -424,7 +453,8 @@ Options 处理：
 |--------|---------------|
 | `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop_sequences` |
 | `CacheHint{Scope:System}` | 在 `system[0]` 上加 `cache_control: {type:"ephemeral"}` |
-| `CacheHint{Scope:Tools}` | 在 `tools[last]` 上加 `cache_control: {type:"ephemeral"}` |
+| `CacheHint{Scope:Tools}` | 开启 `FeaturePromptCache`（或 `CacheControl`）时在 `tools[last]` 上加 `cache_control: {type:"ephemeral"}`（支持 `TTL` 映射 `5m`/`1h`） |
+| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时附带 `anthropic-beta: inline-tools-2026-09-15` header，将 `baseline` 放入顶层 `tools[]`，在锚定 `tool_result` 用户消息后插入 `role="system"` 的 `tool_addition` 消息（若后继消息非 `assistant` 且非末尾则安全回退全量 `tools[]`；位于末尾且开启缓存时自动将尾部 `cache_control` 移至 `tool_addition` 末块） |
 | `ReasoningEffort` | `thinking: {type:"enabled", budget_tokens: ...}` |
 | `ResponseFormat` | 当前无原生支持，adapter 可选退化为 prompt 注入或忽略 |
 

@@ -22,8 +22,14 @@ type Runtime struct {
 
 // Disclosure is an immutable view of the tools visible at one model or tool wave.
 type Disclosure struct {
-	toolset *Toolset
-	loaded  map[string]struct{}
+	toolset   *Toolset
+	loaded    map[string]struct{}
+	loadOrder []skillLoadAnchor
+}
+
+type skillLoadAnchor struct {
+	skillName  string
+	toolCallID string
 }
 
 // NewRuntime creates isolated disclosure state for one agent run.
@@ -64,7 +70,15 @@ func (r *Runtime) DisclosureFromMessages(messages []*model.Message) Disclosure {
 				continue
 			}
 			if name, ok := r.restorableSkill(result.Parts); ok {
-				disclosure.loaded[name] = struct{}{}
+				if _, exists := disclosure.loaded[name]; !exists {
+					disclosure.loaded[name] = struct{}{}
+					if result.ID != "" {
+						disclosure.loadOrder = append(disclosure.loadOrder, skillLoadAnchor{
+							skillName:  name,
+							toolCallID: result.ID,
+						})
+					}
+				}
 			}
 		}
 	}
@@ -139,12 +153,71 @@ func (d Disclosure) FilterResolver(resolver tools.Resolver) tools.Resolver {
 	if resolver == nil || d.toolset == nil {
 		return resolver
 	}
+	if dyn, ok := resolver.(tools.DynamicResolver); ok {
+		return dynamicDisclosureResolver{
+			disclosureResolver: disclosureResolver{disclosure: d, resolver: resolver},
+			dynamic:            dyn,
+		}
+	}
 	return disclosureResolver{disclosure: d, resolver: resolver}
+}
+
+// ToolAnchors returns inline tool anchors mapping each disclosed skill-gated tool
+// to the first load_skill ToolResult call ID that unlocked it.
+func (d Disclosure) ToolAnchors(allTools []tools.Tool) model.ToolAnchors {
+	if d.toolset == nil || len(d.loadOrder) == 0 || len(allTools) == 0 {
+		return model.ToolAnchors{}
+	}
+	seenTools := make(map[string]struct{})
+	anchors := make([]model.ToolAnchor, 0, len(d.loadOrder))
+	for _, load := range d.loadOrder {
+		patterns := d.toolset.toolPatternsBySkill[load.skillName]
+		if len(patterns) == 0 {
+			continue
+		}
+		var names []string
+		for _, tool := range allTools {
+			if tool == nil {
+				continue
+			}
+			name := tool.Spec().Name
+			if name == "" || isCoreToolName(name) {
+				continue
+			}
+			if _, claimed := seenTools[name]; claimed {
+				continue
+			}
+			if matchesAllowedPattern(name, patterns) {
+				seenTools[name] = struct{}{}
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			anchors = append(anchors, model.ToolAnchor{
+				AfterToolCallID: load.toolCallID,
+				ToolNames:       names,
+			})
+		}
+	}
+	return model.ToolAnchors{Anchors: anchors}
 }
 
 type disclosureResolver struct {
 	disclosure Disclosure
 	resolver   tools.Resolver
+}
+
+type dynamicDisclosureResolver struct {
+	disclosureResolver
+	dynamic tools.DynamicResolver
+}
+
+func (r dynamicDisclosureResolver) ListTurn(ctx context.Context) ([]tools.Tool, error) {
+	resolved, err := r.dynamic.ListTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.disclosure.FilterTools(resolved), nil
 }
 
 func (r disclosureResolver) List(ctx context.Context) ([]tools.Tool, error) {
