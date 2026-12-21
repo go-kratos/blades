@@ -228,7 +228,7 @@ req := &model.Request{
 - `model.FeatureInlineTools`（`"InlineTools"`）：开启消息流内联增量工具声明（Responses `additional_tools`、Chat `<tools_added>`、Anthropic `inline-tools-2026-09-15` `tool_addition`）。
 - `model.FeatureInlineToolsSearch`（`"InlineToolsSearch"`）：Responses API 客户端合成 `tool_search_call` / `tool_search_output`（`defer_loading: true`）模式；与 `FeatureInlineTools` 同时开启时作为显式覆盖优先生效。
 
-各 `contrib` provider 仅注册并评估自身支持的门控，调用 `model.ApplyFeatures` / `model.ApplyFeatureGates` 时未在该实例注册的门控名会被安全忽略。
+各 `contrib` provider 仅通过 `With*Features(map[string]bool)` 接收布尔门控配置，并使用 `model.NewFeatureRegistry(gates, specs...)` 注册和评估自身支持的门控（未在该实例注册的门控名会被安全忽略）。若配置来源于 `"PromptCache=true,InlineTools=true"` 形式的字符串，由调用方先通过 `model.ParseFeatureGates(expr)` 解析为 `map[string]bool`。
 
 ## 5. Response 与 Chunk
 

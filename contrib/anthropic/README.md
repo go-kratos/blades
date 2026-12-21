@@ -5,7 +5,7 @@ This package adapts Claude Messages API responses to the Blades `model.Provider`
 ## Basic Usage
 
 ```go
-provider, err := anthropic.NewModel("claude-sonnet-4-20250514",
+provider := anthropic.NewModel("claude-sonnet-4-20250514",
     anthropic.WithAPIKey(os.Getenv("ANTHROPIC_API_KEY")),
     anthropic.WithParallelToolCalls(true),
 )
@@ -55,7 +55,7 @@ When used through `blades.NewAgent`, the Agent Loop handles this cycle:
 Completed streamed tool input is syntax-checked and semantically repaired by default before a `content.ToolUse` is emitted. Disable repair to retain strict rejection:
 
 ```go
-provider, err := anthropic.NewModel("claude-sonnet-4-20250514",
+provider := anthropic.NewModel("claude-sonnet-4-20250514",
     anthropic.WithAPIKey(os.Getenv("ANTHROPIC_API_KEY")),
     anthropic.WithToolInputJSONRepairer(nil),
 )
@@ -72,7 +72,7 @@ An EOF-truncated tool argument may be semantically incomplete even after its JSO
 Provider defaults are configured on `NewModel` with functional options. Request-level hints can still be supplied with `model.Request.Options` and override provider defaults by option type.
 
 ```go
-provider, err := anthropic.NewModel("claude-sonnet-4-20250514",
+provider := anthropic.NewModel("claude-sonnet-4-20250514",
     anthropic.WithAPIKey(os.Getenv("ANTHROPIC_API_KEY")),
     anthropic.WithParallelToolCalls(false),
 )
@@ -90,7 +90,7 @@ Each `NewModel` instance owns an isolated `github.com/go-kratos/feature` registr
 - `model.FeatureInlineTools` (`"InlineTools"`): merges header `anthropic-beta: inline-tools-2026-09-15`, keeps baseline `tools[]` unchanged via `model.ResolveToolAnchors`, and inserts a `role: "system"` `tool_addition` message after the anchored `tool_result` user message (shifting the tail `cache_control` breakpoint onto the last `tool_addition` block when at tail, or falling back to full `tools[]` if followed by a non-assistant message).
 
 ```go
-provider, err := anthropic.NewModel("claude-sonnet-4-6",
+provider := anthropic.NewModel("claude-sonnet-4-6",
     anthropic.WithFeatures(map[string]bool{
         model.FeaturePromptCache: true,
         model.FeatureInlineTools: true,

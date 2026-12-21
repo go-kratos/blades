@@ -13,7 +13,6 @@ import (
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
-	"github.com/go-kratos/feature"
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
@@ -160,8 +159,7 @@ func TestResponsesFeatureGatesOffLeavesWireUntouched(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newResponsesWireServer(t)
-	provider := mustNewResponses(
-		t,
+	provider := NewResponses(
 		"gpt-test",
 		WithResponsesBaseURL(srv.URL),
 		WithResponsesAPIKey("test-key"),
@@ -207,8 +205,7 @@ func TestResponsesInlineToolsPreservesPrefixAndFallsBackOnCompaction(t *testing.
 	t.Parallel()
 
 	srv, cap := newResponsesWireServer(t)
-	provider := mustNewResponses(
-		t,
+	provider := NewResponses(
 		"gpt-test",
 		WithResponsesBaseURL(srv.URL),
 		WithResponsesAPIKey("test-key"),
@@ -351,14 +348,15 @@ func TestResponsesInlineToolsSearchEmitsSyntheticClientSearchPair(t *testing.T) 
 	t.Parallel()
 
 	srv, cap := newResponsesWireServer(t)
-	reg := feature.NewRegistry()
-	provider := mustNewResponses(
-		t,
+	gates, err := model.ParseFeatureGates("InlineTools=true,InlineToolsSearch=true")
+	if err != nil {
+		t.Fatalf("ParseFeatureGates error: %v", err)
+	}
+	provider := NewResponses(
 		"gpt-test",
 		WithResponsesBaseURL(srv.URL),
 		WithResponsesAPIKey("test-key"),
-		WithResponsesFeatureRegistry(reg),
-		WithResponsesFeatureGates("InlineTools=true,InlineToolsSearch=true"),
+		WithResponsesFeatures(gates),
 	)
 
 	allSpecs := sampleInlineToolSpecs()[:3]
@@ -417,13 +415,16 @@ func TestChatInlineToolsAndPromptCacheWireFormat(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newChatWireServer(t)
-	offProvider := mustNewChat(t, "deepseek-chat", WithBaseURL(srv.URL), WithAPIKey("test-key"))
-	onProvider := mustNewChat(
-		t,
+	offProvider := NewChat("deepseek-chat", WithBaseURL(srv.URL), WithAPIKey("test-key"))
+	gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true")
+	if err != nil {
+		t.Fatalf("ParseFeatureGates error: %v", err)
+	}
+	onProvider := NewChat(
 		"deepseek-chat",
 		WithBaseURL(srv.URL),
 		WithAPIKey("test-key"),
-		WithChatFeatureGates("PromptCache=true,InlineTools=true"),
+		WithChatFeatures(gates),
 	)
 
 	allSpecs := sampleInlineToolSpecs()
@@ -521,17 +522,5 @@ func TestChatInlineToolsAndPromptCacheWireFormat(t *testing.T) {
 		if !strings.Contains(contentStr, want) {
 			t.Fatalf("tool message content missing %q:\n%s", want, contentStr)
 		}
-	}
-}
-
-func TestOpenAIMalformedFeatureGatesReturnError(t *testing.T) {
-	t.Parallel()
-
-	if _, err := NewChat("gpt-test", WithChatFeatureGates("InlineTools=bad")); err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
-		t.Fatalf("expected chat invalid feature gate error, got %v", err)
-	}
-
-	if _, err := NewResponses("gpt-test", WithResponsesFeatureGates("broken")); err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
-		t.Fatalf("expected responses invalid feature gate error, got %v", err)
 	}
 }

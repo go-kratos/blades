@@ -16,19 +16,10 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-func mustNewResponses(t *testing.T, modelName string, opts ...ResponsesOption) model.Provider {
-	t.Helper()
-	p, err := NewResponses(modelName, opts...)
-	if err != nil {
-		t.Fatalf("NewResponses returned error: %v", err)
-	}
-	return p
-}
-
 func TestResponsesToolInputJSONRepairConfiguration(t *testing.T) {
 	t.Parallel()
 
-	defaultProvider := mustNewResponses(t, "gpt-test", WithResponsesAPIKey("test-key")).(*responseModel)
+	defaultProvider := NewResponses("gpt-test", WithResponsesAPIKey("test-key")).(*responseModel)
 	if defaultProvider.config.ToolInputJSONRepairer == nil {
 		t.Fatal("default tool input JSON repairer is nil")
 	}
@@ -36,8 +27,7 @@ func TestResponsesToolInputJSONRepairConfiguration(t *testing.T) {
 		t.Fatalf("default tool input JSON repairer type = %T, want *jsonrepair.PermissiveEngine", defaultProvider.config.ToolInputJSONRepairer)
 	}
 
-	strictProvider := mustNewResponses(
-		t,
+	strictProvider := NewResponses(
 		"gpt-test",
 		WithResponsesAPIKey("test-key"),
 		WithResponsesToolInputJSONRepairer(nil),
@@ -52,7 +42,7 @@ func TestToResponseParamsMapsRequest(t *testing.T) {
 
 	maxTokens := 64
 	temperature := 0.2
-	provider := mustNewResponses(t, "gpt-test", WithResponsesParallelToolCalls(false)).(*responseModel)
+	provider := NewResponses("gpt-test", WithResponsesParallelToolCalls(false)).(*responseModel)
 	params, err := provider.toResponseParams(false, &model.Request{
 		System: "system",
 		Messages: []*model.Message{
@@ -190,7 +180,7 @@ func TestResponseToModelResponseReturnsTextAndToolUses(t *testing.T) {
 func TestResponseToModelResponseRepairsToolInputJSONByDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewResponses(t, "gpt-test", WithResponsesAPIKey("test-key")).(*responseModel)
+	provider := NewResponses("gpt-test", WithResponsesAPIKey("test-key")).(*responseModel)
 	resp, err := responseToModelResponse(responseWithToolArguments(`{"q":"blades"`), provider.config.ToolInputJSONRepairer)
 	if err != nil {
 		t.Fatalf("responseToModelResponse returned error: %v", err)
@@ -207,8 +197,7 @@ func TestResponseToModelResponseRepairsToolInputJSONByDefault(t *testing.T) {
 func TestResponseToModelResponseRejectsInvalidToolInputJSONWhenRepairDisabled(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewResponses(
-		t,
+	provider := NewResponses(
 		"gpt-test",
 		WithResponsesAPIKey("test-key"),
 		WithResponsesToolInputJSONRepairer(nil),
@@ -419,7 +408,7 @@ func TestResponseStreamEventToChunk(t *testing.T) {
 func TestResponseStreamEventRepairsToolInputJSONByDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewResponses(t, "gpt-test", WithResponsesAPIKey("test-key")).(*responseModel)
+	provider := NewResponses("gpt-test", WithResponsesAPIKey("test-key")).(*responseModel)
 	event := responses.ResponseStreamEventUnion{
 		Type: "response.output_item.done",
 		Item: responses.ResponseOutputItemUnion{
@@ -447,8 +436,7 @@ func TestResponseStreamEventRepairsToolInputJSONByDefault(t *testing.T) {
 func TestResponseStreamEventRejectsInvalidToolInputJSONWhenRepairDisabled(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewResponses(
-		t,
+	provider := NewResponses(
 		"gpt-test",
 		WithResponsesAPIKey("test-key"),
 		WithResponsesToolInputJSONRepairer(nil),

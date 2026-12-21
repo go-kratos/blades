@@ -130,8 +130,7 @@ func TestClaudeFeatureGatesOffLeavesWireUntouched(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newClaudeJSONServer(t)
-	provider := mustNewModel(
-		t,
+	provider := NewModel(
 		"claude-sonnet-4-6",
 		WithBaseURL(srv.URL),
 		WithAPIKey("test-key"),
@@ -180,8 +179,7 @@ func TestClaudeInlineToolsAndPromptCacheBreakpoints(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newClaudeJSONServer(t)
-	provider := mustNewModel(
-		t,
+	provider := NewModel(
 		"claude-sonnet-4-6",
 		WithBaseURL(srv.URL),
 		WithAPIKey("test-key"),
@@ -345,21 +343,11 @@ func TestClaudeInlineToolsAndPromptCacheBreakpoints(t *testing.T) {
 	}
 }
 
-func TestClaudeMalformedFeatureGateExpressionReturnsError(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewModel("claude-sonnet-4-6", WithFeatureGates("InlineTools"))
-	if err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
-		t.Fatalf("expected invalid feature gate error, got %v", err)
-	}
-}
-
 func TestClaudePromptCacheNormalizesBreakpointTTLOrdering(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newClaudeJSONServer(t)
-	provider := mustNewModel(
-		t,
+	provider := NewModel(
 		"claude-sonnet-4-6",
 		WithBaseURL(srv.URL),
 		WithAPIKey("test-key"),
@@ -448,12 +436,15 @@ func TestClaudeInlineToolsAbortsToFallbackWhenFollowedByUserMessage(t *testing.T
 	t.Parallel()
 
 	srv, cap := newClaudeJSONServer(t)
-	provider := mustNewModel(
-		t,
+	gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true")
+	if err != nil {
+		t.Fatalf("ParseFeatureGates error: %v", err)
+	}
+	provider := NewModel(
 		"claude-sonnet-4-6",
 		WithBaseURL(srv.URL),
 		WithAPIKey("test-key"),
-		WithFeatureGates("PromptCache=true,InlineTools=true"),
+		WithFeatures(gates),
 	)
 
 	// Anchored RoleTool message is immediately followed by a RoleUser message (non-assistant),

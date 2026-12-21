@@ -6,10 +6,7 @@ import (
 
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
-	"github.com/go-kratos/feature"
 )
-
-type featureStep func(*feature.Registry) error
 
 func cacheKeyFromOptions(opts []model.Option) string {
 	for _, opt := range opts {

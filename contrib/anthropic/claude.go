@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"maps"
 	"strings"
 	"time"
 
@@ -17,8 +18,6 @@ import (
 )
 
 const inlineToolsBetaHeader = "inline-tools-2026-09-15"
-
-type featureStep func(*feature.Registry) error
 
 // Config holds configuration options for the Claude client.
 type Config struct {
@@ -41,9 +40,8 @@ type Config struct {
 	// message, as well as the final system block and the last tool, on every
 	// request. Disabled by default.
 	CacheControl bool
-	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
-	FeatureRegistry *feature.Registry
-	featureSteps    []featureStep
+	// Features enables optional provider feature gates (all gates default to false).
+	Features map[string]bool
 }
 
 // ModelOption configures a Claude model provider.
@@ -94,34 +92,17 @@ func WithToolInputJSONRepairer(repairer jsonrepair.Repairer) ModelOption {
 	}
 }
 
-// WithFeatures overrides feature gates on this Claude provider instance.
+// WithFeatures configures feature gates on this Claude provider instance.
 // Supported gates: model.FeaturePromptCache, model.FeatureInlineTools.
 func WithFeatures(gates map[string]bool) ModelOption {
-	cloned := make(map[string]bool, len(gates))
-	for k, v := range gates {
-		cloned[k] = v
-	}
 	return func(c *Config) {
-		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
-			return model.ApplyFeatures(reg, cloned)
-		})
-	}
-}
-
-// WithFeatureGates applies a comma-separated "Name=true,Other=false" feature
-// gate expression to this Claude provider instance.
-func WithFeatureGates(expr string) ModelOption {
-	return func(c *Config) {
-		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
-			return model.ApplyFeatureGates(reg, expr)
-		})
-	}
-}
-
-// WithFeatureRegistry binds a caller-managed *feature.Registry to this Claude provider.
-func WithFeatureRegistry(reg *feature.Registry) ModelOption {
-	return func(c *Config) {
-		c.FeatureRegistry = reg
+		if len(gates) == 0 {
+			return
+		}
+		if c.Features == nil {
+			c.Features = make(map[string]bool, len(gates))
+		}
+		maps.Copy(c.Features, gates)
 	}
 }
 
@@ -131,16 +112,10 @@ var claudeFeatures = []model.FeatureSpec{
 }
 
 // NewModel creates a Claude provider from model options.
-func NewModel(modelName string, opts ...ModelOption) (model.Provider, error) {
+func NewModel(modelName string, opts ...ModelOption) model.Provider {
 	config := Config{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
-	}
-	reg := model.EnsureFeatures(config.FeatureRegistry, claudeFeatures...)
-	for _, step := range config.featureSteps {
-		if err := step(reg); err != nil {
-			return nil, err
-		}
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -153,8 +128,8 @@ func NewModel(modelName string, opts ...ModelOption) (model.Provider, error) {
 		model:    modelName,
 		config:   config,
 		client:   anthropic.NewClient(sdkOpts...),
-		features: reg,
-	}, nil
+		features: model.NewFeatureRegistry(config.Features, claudeFeatures...),
+	}
 }
 
 // Claude provides a unified interface for Claude API access.

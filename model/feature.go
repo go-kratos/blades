@@ -1,7 +1,6 @@
 package model
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -59,86 +58,38 @@ var (
 	}
 )
 
-// EnsureFeatures returns reg (creating a new *feature.Registry when nil) with
-// every spec registered if not already present.
-func EnsureFeatures(reg *feature.Registry, specs ...FeatureSpec) *feature.Registry {
-	if reg == nil {
-		reg = feature.NewRegistry()
-	}
-	if len(specs) == 0 {
-		return reg
-	}
-	known := registeredFeatureNames(reg)
+// NewFeatureRegistry creates an isolated *feature.Registry populated with specs
+// and applies gates for registered feature names (ignoring unknown names so a
+// shared feature map can be passed across heterogeneous providers).
+func NewFeatureRegistry(gates map[string]bool, specs ...FeatureSpec) *feature.Registry {
+	reg := feature.NewRegistry()
 	for _, spec := range specs {
-		if _, exists := known[spec.Name]; exists {
-			continue
+		opts := []feature.Option{
+			feature.WithFeatureStage(spec.Stage),
 		}
-		MustRegisterFeature(reg, spec)
-		known[spec.Name] = struct{}{}
+		if spec.Description != "" {
+			opts = append(opts, feature.WithFeatureDescription(spec.Description))
+		}
+		if spec.FromVersion != "" {
+			opts = append(opts, feature.WithFeatureFromVersion(spec.FromVersion))
+		}
+		enabled := spec.Default
+		if override, ok := gates[spec.Name]; ok {
+			enabled = override
+		}
+		reg.MustRegister(spec.Name, enabled, opts...)
 	}
 	return reg
 }
 
-// RegisterFeature registers a single FeatureSpec onto reg and returns its handle.
-func RegisterFeature(reg *feature.Registry, spec FeatureSpec) (*feature.Feature, error) {
-	if reg == nil {
-		return nil, errors.New("model: feature registry is nil")
-	}
-	opts := []feature.Option{
-		feature.WithFeatureStage(spec.Stage),
-	}
-	if spec.Description != "" {
-		opts = append(opts, feature.WithFeatureDescription(spec.Description))
-	}
-	if spec.FromVersion != "" {
-		opts = append(opts, feature.WithFeatureFromVersion(spec.FromVersion))
-	}
-	return reg.Register(spec.Name, spec.Default, opts...)
-}
-
-// MustRegisterFeature registers a FeatureSpec onto reg, panicking on duplicate registration.
-func MustRegisterFeature(reg *feature.Registry, spec FeatureSpec) *feature.Feature {
-	f, err := RegisterFeature(reg, spec)
-	if err != nil {
-		panic(err)
-	}
-	return f
-}
-
-// ApplyFeatures applies a structured gate map onto a provider-scoped *feature.Registry.
-// Gate names not registered on reg are silently ignored so shared feature maps can be
-// passed across heterogeneous providers.
-func ApplyFeatures(reg *feature.Registry, gates map[string]bool) error {
-	if reg == nil {
-		return errors.New("model: feature registry is nil")
-	}
-	if len(gates) == 0 {
-		return nil
-	}
-	known := registeredFeatureNames(reg)
-	for name, enabled := range gates {
-		if _, ok := known[name]; !ok {
-			continue
-		}
-		if err := reg.SetEnabled(name, enabled); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ApplyFeatureGates applies a comma-separated "Name=true,Other=false" expression
-// safely to a provider-scoped *feature.Registry, ignoring unknown gates not
-// registered on reg and returning a validation error on malformed pairs.
-func ApplyFeatureGates(reg *feature.Registry, expr string) error {
-	if reg == nil {
-		return errors.New("model: feature registry is nil")
-	}
+// ParseFeatureGates parses a comma-separated "Name=true,Other=false" expression
+// into a boolean feature map suitable for provider With*Features options.
+func ParseFeatureGates(expr string) (map[string]bool, error) {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
-		return nil
+		return nil, nil
 	}
-	known := registeredFeatureNames(reg)
+	gates := make(map[string]bool)
 	for _, token := range strings.Split(expr, ",") {
 		token = strings.TrimSpace(token)
 		if token == "" {
@@ -147,26 +98,16 @@ func ApplyFeatureGates(reg *feature.Registry, expr string) error {
 		rawName, rawVal, ok := strings.Cut(token, "=")
 		name := strings.TrimSpace(rawName)
 		if !ok || name == "" {
-			return fmt.Errorf("model: invalid feature gate %q: expected Name=true|false", token)
+			return nil, fmt.Errorf("model: invalid feature gate %q: expected Name=true|false", token)
 		}
 		enabled, err := strconv.ParseBool(strings.TrimSpace(rawVal))
 		if err != nil {
-			return fmt.Errorf("model: invalid feature gate value for %q: %w", name, err)
+			return nil, fmt.Errorf("model: invalid feature gate value for %q: %w", name, err)
 		}
-		if _, exists := known[name]; !exists {
-			continue
-		}
-		if err := reg.SetEnabled(name, enabled); err != nil {
-			return err
-		}
+		gates[name] = enabled
 	}
-	return nil
-}
-
-func registeredFeatureNames(reg *feature.Registry) map[string]struct{} {
-	known := make(map[string]struct{})
-	reg.Visit(func(f *feature.Feature) {
-		known[f.Name()] = struct{}{}
-	})
-	return known
+	if len(gates) == 0 {
+		return nil, nil
+	}
+	return gates, nil
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/jsonrepair"
@@ -39,9 +40,8 @@ type ResponsesConfig struct {
 	// ToolInputJSONRepairer repairs malformed completed tool input before it is
 	// emitted. Nil disables repair.
 	ToolInputJSONRepairer jsonrepair.Repairer
-	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
-	FeatureRegistry *feature.Registry
-	featureSteps    []featureStep
+	// Features enables optional provider feature gates (all gates default to false).
+	Features map[string]bool
 }
 
 // ResponsesOption configures an OpenAI Responses API model provider.
@@ -114,36 +114,19 @@ func WithResponsesPreviousResponseID(id string) ResponsesOption {
 	}
 }
 
-// WithResponsesFeatures overrides feature gates on this Responses provider instance.
+// WithResponsesFeatures configures feature gates on this Responses provider instance.
 // Supported gates: model.FeaturePromptCache, model.FeatureInlineTools, model.FeatureInlineToolsSearch.
 // If both FeatureInlineToolsSearch and FeatureInlineTools are enabled, FeatureInlineToolsSearch
 // takes precedence as the explicit wire-format override.
 func WithResponsesFeatures(gates map[string]bool) ResponsesOption {
-	cloned := make(map[string]bool, len(gates))
-	for k, v := range gates {
-		cloned[k] = v
-	}
 	return func(c *ResponsesConfig) {
-		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
-			return model.ApplyFeatures(reg, cloned)
-		})
-	}
-}
-
-// WithResponsesFeatureGates applies a comma-separated "Name=true,Other=false" feature
-// gate expression to this Responses provider instance.
-func WithResponsesFeatureGates(expr string) ResponsesOption {
-	return func(c *ResponsesConfig) {
-		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
-			return model.ApplyFeatureGates(reg, expr)
-		})
-	}
-}
-
-// WithResponsesFeatureRegistry binds a caller-managed *feature.Registry to this Responses provider.
-func WithResponsesFeatureRegistry(reg *feature.Registry) ResponsesOption {
-	return func(c *ResponsesConfig) {
-		c.FeatureRegistry = reg
+		if len(gates) == 0 {
+			return
+		}
+		if c.Features == nil {
+			c.Features = make(map[string]bool, len(gates))
+		}
+		maps.Copy(c.Features, gates)
 	}
 }
 
@@ -155,16 +138,10 @@ var responsesFeatures = []model.FeatureSpec{
 
 // NewResponses constructs an OpenAI Responses API provider. The API key is read
 // from the SDK default environment variables unless WithResponsesAPIKey is used.
-func NewResponses(modelName string, opts ...ResponsesOption) (model.Provider, error) {
+func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 	config := ResponsesConfig{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
-	}
-	reg := model.EnsureFeatures(config.FeatureRegistry, responsesFeatures...)
-	for _, step := range config.featureSteps {
-		if err := step(reg); err != nil {
-			return nil, err
-		}
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -177,8 +154,8 @@ func NewResponses(modelName string, opts ...ResponsesOption) (model.Provider, er
 		model:    modelName,
 		config:   config,
 		client:   openai.NewClient(sdkOpts...),
-		features: reg,
-	}, nil
+		features: model.NewFeatureRegistry(config.Features, responsesFeatures...),
+	}
 }
 
 // responseModel implements model.Provider for OpenAI Responses API models.

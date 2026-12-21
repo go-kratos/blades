@@ -15,80 +15,57 @@ func TestFeatureImportDoesNotRegisterGlobalCommandLineFlag(t *testing.T) {
 	assert.Nil(t, flag.CommandLine.Lookup("feature-gates"))
 }
 
-func TestEnsureFeaturesCreatesAndIdempotentlyRegistersSpecs(t *testing.T) {
+func TestNewFeatureRegistryIsolationAndMetadata(t *testing.T) {
 	t.Parallel()
 
-	reg := EnsureFeatures(nil, PromptCacheFeatureSpec, InlineToolsFeatureSpec)
-	require.NotNil(t, reg)
-	assert.False(t, reg.Enabled(FeaturePromptCache))
-	assert.False(t, reg.Enabled(FeatureInlineTools))
+	gates, err := ParseFeatureGates("PromptCache=true, InlineToolsSearch=true")
+	require.NoError(t, err)
 
-	require.NoError(t, reg.SetEnabled(FeatureInlineTools, true))
-	same := EnsureFeatures(reg, PromptCacheFeatureSpec, InlineToolsFeatureSpec, InlineToolsSearchFeatureSpec)
-	assert.Same(t, reg, same)
-	assert.True(t, same.Enabled(FeatureInlineTools))
-	assert.False(t, same.Enabled(FeatureInlineToolsSearch))
+	regA := NewFeatureRegistry(gates,
+		FeatureSpec{
+			Name:        FeaturePromptCache,
+			Default:     false,
+			Stage:       feature.StageAlpha,
+			FromVersion: "0.7.0",
+			Description: "Enable prompt caching",
+		},
+		InlineToolsFeatureSpec,
+	)
+	regB := NewFeatureRegistry(nil, PromptCacheFeatureSpec)
+
+	assert.True(t, regA.Enabled(FeaturePromptCache))
+	assert.False(t, regA.Enabled(FeatureInlineTools))
+	assert.False(t, regA.Enabled(FeatureInlineToolsSearch), "unregistered gate must be ignored")
+	assert.False(t, regB.Enabled(FeaturePromptCache), "regB must remain isolated from regA")
+
+	var sawPromptCache bool
+	regA.Visit(func(f *feature.Feature) {
+		if f.Name() == FeaturePromptCache {
+			sawPromptCache = true
+			assert.Equal(t, "0.7.0", f.FromVersion())
+			assert.Empty(t, f.ToVersion())
+		}
+	})
+	assert.True(t, sawPromptCache)
 }
 
-func TestFeatureRegistryIsolationAndParsing(t *testing.T) {
+func TestParseFeatureGates(t *testing.T) {
 	t.Parallel()
 
-	regA := feature.NewRegistry()
-	cacheA := MustRegisterFeature(regA, FeatureSpec{
-		Name:        FeaturePromptCache,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		FromVersion: "0.7.0",
-		Description: "Enable prompt caching",
-	})
-	inlineA := MustRegisterFeature(regA, FeatureSpec{
-		Name:        FeatureInlineTools,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Enable inline tools",
-	})
+	gates, err := ParseFeatureGates("")
+	require.NoError(t, err)
+	assert.Nil(t, gates)
 
-	regB := feature.NewRegistry()
-	cacheB := MustRegisterFeature(regB, FeatureSpec{
-		Name:    FeaturePromptCache,
-		Default: false,
-		Stage:   feature.StageAlpha,
-	})
+	gates, err = ParseFeatureGates("   ")
+	require.NoError(t, err)
+	assert.Nil(t, gates)
 
-	assert.False(t, cacheA.Enabled())
-	assert.Equal(t, "0.7.0", cacheA.FromVersion())
-	assert.Empty(t, cacheA.ToVersion())
-	assert.False(t, inlineA.Enabled())
-	assert.False(t, cacheB.Enabled())
-
-	// Empty expression and unknown gates should be handled safely without panicking.
-	require.NoError(t, ApplyFeatureGates(regA, ""))
-	require.NoError(t, ApplyFeatureGates(regA, "  "))
-	require.NoError(t, ApplyFeatureGates(regA, "PromptCache=true, InlineToolsSearch=true"))
-	assert.True(t, cacheA.Enabled())
-	assert.False(t, inlineA.Enabled())
-	assert.False(t, cacheB.Enabled(), "regB must remain isolated from regA")
-
-	// ApplyFeatures map override ignores unknown gates and toggles known gates.
-	require.NoError(t, ApplyFeatures(regA, map[string]bool{
-		FeaturePromptCache:       false,
-		FeatureInlineTools:       true,
-		FeatureInlineToolsSearch: true,
-	}))
-	assert.False(t, cacheA.Enabled())
-	assert.True(t, inlineA.Enabled())
-}
-
-func TestFeatureGatesValidationErrors(t *testing.T) {
-	t.Parallel()
-
-	reg := feature.NewRegistry()
-	MustRegisterFeature(reg, FeatureSpec{Name: FeatureInlineTools})
-
-	assert.Error(t, ApplyFeatureGates(nil, "InlineTools=true"))
-	assert.Error(t, ApplyFeatures(nil, map[string]bool{FeatureInlineTools: true}))
-	_, err := RegisterFeature(nil, FeatureSpec{Name: FeatureInlineTools})
-	assert.Error(t, err)
+	gates, err = ParseFeatureGates("PromptCache=true, InlineTools=false,")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{
+		FeaturePromptCache: true,
+		FeatureInlineTools: false,
+	}, gates)
 
 	for _, invalid := range []string{
 		"InlineTools",
@@ -96,6 +73,7 @@ func TestFeatureGatesValidationErrors(t *testing.T) {
 		"InlineTools=",
 		"InlineTools=notabool",
 	} {
-		assert.Error(t, ApplyFeatureGates(reg, invalid), "expected error for %q", invalid)
+		_, err := ParseFeatureGates(invalid)
+		assert.Error(t, err, "expected error for %q", invalid)
 	}
 }

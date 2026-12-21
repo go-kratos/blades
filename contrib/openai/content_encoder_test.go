@@ -23,7 +23,7 @@ func (videoURLPart) ContentKind() content.Kind { return "example.video_url" }
 func TestChatContentPartEncoderPreservesCustomPartOrder(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewChat(t, "compatible-model", WithContentPartEncoders(ChatContentPartEncoderFunc(
+	provider := NewChat("compatible-model", WithContentPartEncoders(ChatContentPartEncoderFunc(
 		func(part content.Part) (openaisdk.ChatCompletionContentPartUnionParam, bool, error) {
 			video, ok := part.(videoURLPart)
 			if !ok {
@@ -78,7 +78,7 @@ func TestChatContentPartEncoderPreservesCustomPartOrder(t *testing.T) {
 func TestChatRejectsUnencodedCustomPart(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewChat(t, "gpt-test").(*chatModel)
+	provider := NewChat("gpt-test").(*chatModel)
 	_, err := provider.toChatCompletionParams(false, &model.Request{Messages: []*model.Message{{
 		Role:  model.RoleUser,
 		Parts: []content.Part{videoURLPart{URL: "https://example.com/video.mp4"}},
@@ -98,7 +98,7 @@ func TestChatRejectsUnencodedCustomPart(t *testing.T) {
 func TestResponsesContentPartEncoderHandlesCustomPart(t *testing.T) {
 	t.Parallel()
 
-	provider := mustNewResponses(t, "compatible-model", WithResponsesContentPartEncoders(ResponsesContentPartEncoderFunc(
+	provider := NewResponses("compatible-model", WithResponsesContentPartEncoders(ResponsesContentPartEncoderFunc(
 		func(part content.Part) (responses.ResponseInputContentUnionParam, bool, error) {
 			video, ok := part.(videoURLPart)
 			if !ok {
