@@ -13,6 +13,7 @@ import (
 	"github.com/go-kratos/blades/jsonrepair"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
+	"github.com/go-kratos/feature"
 	openai "github.com/openai/openai-go/v3"
 	sdkoption "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
@@ -40,6 +41,13 @@ type ChatConfig struct {
 	// ToolInputJSONRepairer repairs malformed completed tool input before it is
 	// emitted. Nil disables repair.
 	ToolInputJSONRepairer jsonrepair.Repairer
+	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
+	FeatureRegistry *feature.Registry
+	// Features sets initial feature gate states by name (all gates default to false).
+	Features map[string]bool
+	// FeatureGates sets initial feature gate states from a "Name=true,Other=false" expression.
+	FeatureGates string
+	featureSteps []featureStep
 }
 
 // ChatOption configures an OpenAI chat model provider.
@@ -97,12 +105,72 @@ func WithToolInputJSONRepairer(repairer jsonrepair.Repairer) ChatOption {
 	}
 }
 
+// WithChatFeatures overrides feature gates on this Chat Completions provider instance.
+// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools.
+func WithChatFeatures(gates map[string]bool) ChatOption {
+	cloned := make(map[string]bool, len(gates))
+	for k, v := range gates {
+		cloned[k] = v
+	}
+	return func(c *ChatConfig) {
+		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
+			return model.ApplyFeatures(reg, cloned)
+		})
+	}
+}
+
+// WithChatFeatureGates applies a comma-separated "Name=true,Other=false" feature
+// gate expression to this Chat Completions provider instance.
+func WithChatFeatureGates(expr string) ChatOption {
+	return func(c *ChatConfig) {
+		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
+			return model.ApplyFeatureGates(reg, expr)
+		})
+	}
+}
+
+// WithChatFeatureRegistry binds a caller-managed *feature.Registry to this Chat provider.
+func WithChatFeatureRegistry(reg *feature.Registry) ChatOption {
+	return func(c *ChatConfig) {
+		c.FeatureRegistry = reg
+	}
+}
+
 // NewChat constructs an OpenAI chat provider. The API key is read
 // from the SDK default environment variables unless WithAPIKey is used.
 func NewChat(modelName string, opts ...ChatOption) model.Provider {
 	config := ChatConfig{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
+	}
+	reg := config.FeatureRegistry
+	if reg == nil {
+		reg = feature.NewRegistry()
+	}
+	featPromptCache := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeaturePromptCache,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Enable Chat Completions prompt_cache_key mapping from model.CacheHint",
+	})
+	featInlineTools := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeatureInlineTools,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Declare anchored tools inline by appending <tools_added> blocks to anchored tool messages",
+	})
+	var featureErr error
+	if len(config.Features) > 0 {
+		featureErr = model.ApplyFeatures(reg, config.Features)
+	}
+	if featureErr == nil && config.FeatureGates != "" {
+		featureErr = model.ApplyFeatureGates(reg, config.FeatureGates)
+	}
+	for _, step := range config.featureSteps {
+		if featureErr != nil {
+			break
+		}
+		featureErr = step(reg)
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -112,17 +180,25 @@ func NewChat(modelName string, opts ...ChatOption) model.Provider {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &chatModel{
-		model:  modelName,
-		config: config,
-		client: openai.NewClient(sdkOpts...),
+		model:           modelName,
+		config:          config,
+		client:          openai.NewClient(sdkOpts...),
+		features:        reg,
+		featPromptCache: featPromptCache,
+		featInlineTools: featInlineTools,
+		featureErr:      featureErr,
 	}
 }
 
 // chatModel implements model.Provider for OpenAI-compatible chat models.
 type chatModel struct {
-	model  string
-	config ChatConfig
-	client openai.Client
+	model           string
+	config          ChatConfig
+	client          openai.Client
+	features        *feature.Registry
+	featPromptCache *feature.Feature
+	featInlineTools *feature.Feature
+	featureErr      error
 }
 
 var _ model.Provider = (*chatModel)(nil)
@@ -177,12 +253,36 @@ func (m *chatModel) Stream(ctx context.Context, req *model.Request) iter.Seq2[*m
 	}
 }
 
+func (m *chatModel) promptCacheEnabled() bool {
+	return m.featPromptCache != nil && m.featPromptCache.Enabled()
+}
+
+func (m *chatModel) inlineToolsEnabled() bool {
+	return m.featInlineTools != nil && m.featInlineTools.Enabled()
+}
+
 // toChatCompletionParams converts a generic model request into OpenAI params.
 func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request) (openai.ChatCompletionNewParams, error) {
+	if m.featureErr != nil {
+		return openai.ChatCompletionNewParams{}, m.featureErr
+	}
 	if req == nil {
 		return openai.ChatCompletionNewParams{}, ErrChatRequestNil
 	}
-	toolParams, err := toTools(req.Tools)
+	mergedOpts := model.MergeOptions(m.config.ModelOptions, req.Options)
+
+	toolSpecs := req.Tools
+	var (
+		byMsgIndex map[int][]model.ResolvedToolAnchor
+		notice     string
+	)
+	if m.inlineToolsEnabled() {
+		anchorReq := *req
+		anchorReq.Options = mergedOpts
+		toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
+	}
+
+	toolParams, err := toTools(toolSpecs)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, err
 	}
@@ -216,7 +316,12 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 	if len(m.config.ExtraFields) > 0 {
 		params.SetExtraFields(m.config.ExtraFields)
 	}
-	applyModelOptions(&params, model.MergeOptions(m.config.ModelOptions, req.Options))
+	applyModelOptions(&params, mergedOpts)
+	if m.promptCacheEnabled() {
+		if key := cacheKeyFromOptions(mergedOpts); key != "" {
+			params.PromptCacheKey = param.NewOpt(key)
+		}
+	}
 	if isStreaming {
 		params.StreamOptions = openai.ChatCompletionStreamOptionsParam{
 			IncludeUsage: openai.Bool(true),
@@ -225,8 +330,8 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 	if req.System != "" {
 		params.Messages = append(params.Messages, openai.SystemMessage([]openai.ChatCompletionContentPartTextParam{{Text: req.System}}))
 	}
-	for _, msg := range req.Messages {
-		messages, err := m.toMessageParams(msg)
+	for idx, msg := range req.Messages {
+		messages, err := m.toMessageParamsWithAnchors(msg, byMsgIndex[idx], notice)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, err
 		}
@@ -279,6 +384,14 @@ func applyModelOptions(params *openai.ChatCompletionNewParams, opts []model.Opti
 }
 
 func (m *chatModel) toMessageParams(msg *model.Message) ([]openai.ChatCompletionMessageParamUnion, error) {
+	return m.toMessageParamsWithAnchors(msg, nil, "")
+}
+
+func (m *chatModel) toMessageParamsWithAnchors(
+	msg *model.Message,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+) ([]openai.ChatCompletionMessageParamUnion, error) {
 	if msg == nil {
 		return nil, nil
 	}
@@ -292,7 +405,7 @@ func (m *chatModel) toMessageParams(msg *model.Message) ([]openai.ChatCompletion
 	case model.RoleAssistant:
 		return []openai.ChatCompletionMessageParamUnion{toAssistantMessage(msg.Parts)}, nil
 	case model.RoleTool:
-		return m.toToolMessages(msg.Parts)
+		return m.toToolMessagesWithAnchors(msg.Parts, anchors, notice)
 	default:
 		parts, err := m.toContentParts(msg.Parts)
 		if err != nil {
@@ -329,11 +442,38 @@ func toAssistantMessage(parts []content.Part) openai.ChatCompletionMessageParamU
 }
 
 func (m *chatModel) toToolMessages(parts []content.Part) ([]openai.ChatCompletionMessageParamUnion, error) {
+	return m.toToolMessagesWithAnchors(parts, nil, "")
+}
+
+func (m *chatModel) toToolMessagesWithAnchors(
+	parts []content.Part,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+) ([]openai.ChatCompletionMessageParamUnion, error) {
+	var anchorByCallID map[string]model.ResolvedToolAnchor
+	if len(anchors) > 0 {
+		anchorByCallID = make(map[string]model.ResolvedToolAnchor, len(anchors))
+		for _, a := range anchors {
+			anchorByCallID[a.AfterToolCallID] = a
+		}
+	}
 	var messages []openai.ChatCompletionMessageParamUnion
 	var userParts []content.Part
 	for _, part := range parts {
 		if result, ok := part.(content.ToolResult); ok {
-			messages = append(messages, openai.ToolMessage(textFromParts(result.Parts), result.ID))
+			contentText := textFromParts(result.Parts)
+			if anchor, anchored := anchorByCallID[result.ID]; anchored {
+				addedBlock, err := formatChatToolsAddedBlock(notice, anchor)
+				if err != nil {
+					return nil, err
+				}
+				if contentText == "" {
+					contentText = addedBlock
+				} else {
+					contentText = contentText + "\n" + addedBlock
+				}
+			}
+			messages = append(messages, openai.ToolMessage(contentText, result.ID))
 			continue
 		}
 		userParts = append(userParts, part)

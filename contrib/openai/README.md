@@ -114,6 +114,27 @@ provider := openai.NewResponses("gpt-5",
 
 Use `WithResponsesToolInputJSONRepairer` for a custom repairer; passing nil disables repair. Valid JSON is preserved byte-for-byte, and repaired inputs still pass through normal schema, policy, and authorization checks.
 
+## Feature Gates (Prompt Caching & Inline Tool Anchoring)
+
+Each `NewChat` and `NewResponses` provider instance owns an isolated `github.com/go-kratos/feature` registry with all gates disabled by default:
+
+- `model.FeaturePromptCache` (`"PromptCache"`): maps `model.CacheHint{Key: "..."}` to `prompt_cache_key`.
+- `model.FeatureInlineTools` (`"InlineTools"`): splits `model.ToolAnchors` via `model.ResolveToolAnchors`, keeping baseline `tools[]` stable and declaring newly disclosed tools inline (`<tools_added>` on Chat `role: "tool"` messages; `developer` notice + `additional_tools` items on Responses).
+- `model.FeatureInlineToolsSearch` (`"InlineToolsSearch"`, Responses only): declares anchored tools inline via synthetic client `tool_search_call` / `tool_search_output` items (`defer_loading: true`). Takes precedence over `FeatureInlineTools` when both are enabled.
+
+```go
+responsesProvider := openai.NewResponses("gpt-5",
+    openai.WithResponsesFeatures(map[string]bool{
+        model.FeaturePromptCache: true,
+        model.FeatureInlineTools: true,
+    }),
+)
+
+chatProvider := openai.NewChat("deepseek-chat",
+    openai.WithChatFeatureGates("PromptCache=true,InlineTools=true"),
+)
+```
+
 ## Image
 
 ```go

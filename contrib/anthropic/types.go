@@ -39,9 +39,22 @@ func convertPartsToContent(parts []content.Part) []anthropic.ContentBlockParamUn
 	return out
 }
 
-// convertBladesToolsToClaude converts Blades tool specs to Claude ToolParams.
+// convertBladesToolsToClaude converts Blades tool specs to Claude ToolUnionParams.
 func convertBladesToolsToClaude(toolSpecs []tools.ToolSpec) ([]anthropic.ToolUnionParam, error) {
-	var claudeTools []anthropic.ToolUnionParam
+	toolParams, err := convertBladesToolsToClaudeParams(toolSpecs)
+	if err != nil {
+		return nil, err
+	}
+	claudeTools := make([]anthropic.ToolUnionParam, 0, len(toolParams))
+	for i := range toolParams {
+		toolParam := toolParams[i]
+		claudeTools = append(claudeTools, anthropic.ToolUnionParam{OfTool: &toolParam})
+	}
+	return claudeTools, nil
+}
+
+func convertBladesToolsToClaudeParams(toolSpecs []tools.ToolSpec) ([]anthropic.ToolParam, error) {
+	claudeTools := make([]anthropic.ToolParam, 0, len(toolSpecs))
 	for _, spec := range toolSpecs {
 		var inputSchema anthropic.ToolInputSchemaParam
 		if spec.InputSchema != nil {
@@ -60,7 +73,7 @@ func convertBladesToolsToClaude(toolSpecs []tools.ToolSpec) ([]anthropic.ToolUni
 		if spec.Description != "" {
 			toolParam.Description = anthropic.String(spec.Description)
 		}
-		claudeTools = append(claudeTools, anthropic.ToolUnionParam{OfTool: &toolParam})
+		claudeTools = append(claudeTools, toolParam)
 	}
 	return claudeTools, nil
 }

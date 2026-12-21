@@ -12,6 +12,7 @@ import (
 	"github.com/go-kratos/blades/jsonrepair"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
+	"github.com/go-kratos/feature"
 	openai "github.com/openai/openai-go/v3"
 	sdkoption "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
@@ -38,6 +39,13 @@ type ResponsesConfig struct {
 	// ToolInputJSONRepairer repairs malformed completed tool input before it is
 	// emitted. Nil disables repair.
 	ToolInputJSONRepairer jsonrepair.Repairer
+	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
+	FeatureRegistry *feature.Registry
+	// Features sets initial feature gate states by name (all gates default to false).
+	Features map[string]bool
+	// FeatureGates sets initial feature gate states from a "Name=true,Other=false" expression.
+	FeatureGates string
+	featureSteps []featureStep
 }
 
 // ResponsesOption configures an OpenAI Responses API model provider.
@@ -110,12 +118,80 @@ func WithResponsesPreviousResponseID(id string) ResponsesOption {
 	}
 }
 
+// WithResponsesFeatures overrides feature gates on this Responses provider instance.
+// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools, model.FeatureInlineToolsSearch.
+// If both FeatureInlineToolsSearch and FeatureInlineTools are enabled, FeatureInlineToolsSearch
+// takes precedence as the explicit wire-format override.
+func WithResponsesFeatures(gates map[string]bool) ResponsesOption {
+	cloned := make(map[string]bool, len(gates))
+	for k, v := range gates {
+		cloned[k] = v
+	}
+	return func(c *ResponsesConfig) {
+		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
+			return model.ApplyFeatures(reg, cloned)
+		})
+	}
+}
+
+// WithResponsesFeatureGates applies a comma-separated "Name=true,Other=false" feature
+// gate expression to this Responses provider instance.
+func WithResponsesFeatureGates(expr string) ResponsesOption {
+	return func(c *ResponsesConfig) {
+		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
+			return model.ApplyFeatureGates(reg, expr)
+		})
+	}
+}
+
+// WithResponsesFeatureRegistry binds a caller-managed *feature.Registry to this Responses provider.
+func WithResponsesFeatureRegistry(reg *feature.Registry) ResponsesOption {
+	return func(c *ResponsesConfig) {
+		c.FeatureRegistry = reg
+	}
+}
+
 // NewResponses constructs an OpenAI Responses API provider. The API key is read
 // from the SDK default environment variables unless WithResponsesAPIKey is used.
 func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 	config := ResponsesConfig{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
+	}
+	reg := config.FeatureRegistry
+	if reg == nil {
+		reg = feature.NewRegistry()
+	}
+	featPromptCache := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeaturePromptCache,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Enable Responses API prompt_cache_key mapping from model.CacheHint",
+	})
+	featInlineTools := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeatureInlineTools,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Declare anchored tools inline via Responses developer additional_tools items",
+	})
+	featInlineToolsSearch := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeatureInlineToolsSearch,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Declare anchored tools inline via synthetic client tool_search_call/tool_search_output items",
+	})
+	var featureErr error
+	if len(config.Features) > 0 {
+		featureErr = model.ApplyFeatures(reg, config.Features)
+	}
+	if featureErr == nil && config.FeatureGates != "" {
+		featureErr = model.ApplyFeatureGates(reg, config.FeatureGates)
+	}
+	for _, step := range config.featureSteps {
+		if featureErr != nil {
+			break
+		}
+		featureErr = step(reg)
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -125,17 +201,27 @@ func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &responseModel{
-		model:  modelName,
-		config: config,
-		client: openai.NewClient(sdkOpts...),
+		model:                 modelName,
+		config:                config,
+		client:                openai.NewClient(sdkOpts...),
+		features:              reg,
+		featPromptCache:       featPromptCache,
+		featInlineTools:       featInlineTools,
+		featInlineToolsSearch: featInlineToolsSearch,
+		featureErr:            featureErr,
 	}
 }
 
 // responseModel implements model.Provider for OpenAI Responses API models.
 type responseModel struct {
-	model  string
-	config ResponsesConfig
-	client openai.Client
+	model                 string
+	config                ResponsesConfig
+	client                openai.Client
+	features              *feature.Registry
+	featPromptCache       *feature.Feature
+	featInlineTools       *feature.Feature
+	featInlineToolsSearch *feature.Feature
+	featureErr            error
 }
 
 var _ model.Provider = (*responseModel)(nil)
@@ -191,16 +277,46 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 	}
 }
 
+func (m *responseModel) promptCacheEnabled() bool {
+	return m.featPromptCache != nil && m.featPromptCache.Enabled()
+}
+
+func (m *responseModel) inlineToolsEnabled() bool {
+	return m.featInlineTools != nil && m.featInlineTools.Enabled()
+}
+
+func (m *responseModel) inlineToolsSearchEnabled() bool {
+	return m.featInlineToolsSearch != nil && m.featInlineToolsSearch.Enabled()
+}
+
 // toResponseParams converts a generic model request into Responses API params.
 func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.ResponseNewParams, error) {
+	if m.featureErr != nil {
+		return responses.ResponseNewParams{}, m.featureErr
+	}
 	if req == nil {
 		return responses.ResponseNewParams{}, ErrResponseRequestNil
 	}
-	toolParams, err := toResponseTools(req.Tools)
+	mergedOpts := model.MergeOptions(m.config.ModelOptions, req.Options)
+
+	toolSpecs := req.Tools
+	var (
+		byMsgIndex map[int][]model.ResolvedToolAnchor
+		notice     string
+	)
+	useSearch := m.inlineToolsSearchEnabled()
+	useInline := m.inlineToolsEnabled()
+	if useSearch || useInline {
+		anchorReq := *req
+		anchorReq.Options = mergedOpts
+		toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
+	}
+
+	toolParams, err := toResponseTools(toolSpecs)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
-	input, err := m.toResponseInput(req.Messages)
+	input, err := m.toResponseInputWithAnchors(req.Messages, byMsgIndex, notice, useSearch)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
@@ -231,7 +347,12 @@ func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.
 	if len(m.config.ExtraFields) > 0 {
 		params.SetExtraFields(m.config.ExtraFields)
 	}
-	applyResponseOptions(&params, model.MergeOptions(m.config.ModelOptions, req.Options))
+	applyResponseOptions(&params, mergedOpts)
+	if m.promptCacheEnabled() {
+		if key := cacheKeyFromOptions(mergedOpts); key != "" {
+			params.PromptCacheKey = param.NewOpt(key)
+		}
+	}
 	return params, nil
 }
 
@@ -274,12 +395,21 @@ func applyResponseOptions(params *responses.ResponseNewParams, opts []model.Opti
 }
 
 func (m *responseModel) toResponseInput(messages []*model.Message) (responses.ResponseInputParam, error) {
+	return m.toResponseInputWithAnchors(messages, nil, "", false)
+}
+
+func (m *responseModel) toResponseInputWithAnchors(
+	messages []*model.Message,
+	byMsgIndex map[int][]model.ResolvedToolAnchor,
+	notice string,
+	useSearch bool,
+) (responses.ResponseInputParam, error) {
 	input := make(responses.ResponseInputParam, 0, len(messages))
-	for _, msg := range messages {
+	for idx, msg := range messages {
 		if msg == nil {
 			continue
 		}
-		items, err := m.toResponseInputItems(msg)
+		items, err := m.toResponseInputItemsWithAnchors(msg, byMsgIndex[idx], notice, useSearch)
 		if err != nil {
 			return nil, err
 		}
@@ -289,6 +419,15 @@ func (m *responseModel) toResponseInput(messages []*model.Message) (responses.Re
 }
 
 func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.ResponseInputItemUnionParam, error) {
+	return m.toResponseInputItemsWithAnchors(msg, nil, "", false)
+}
+
+func (m *responseModel) toResponseInputItemsWithAnchors(
+	msg *model.Message,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+	useSearch bool,
+) ([]responses.ResponseInputItemUnionParam, error) {
 	var items []responses.ResponseInputItemUnionParam
 	switch msg.Role {
 	case model.RoleAssistant:
@@ -314,6 +453,13 @@ func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.Re
 			}
 			userParts = append(userParts, part)
 		}
+		if len(anchors) > 0 {
+			inlineItems, err := buildResponseInlineToolItems(anchors, notice, useSearch)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, inlineItems...)
+		}
 		contentParts, err := m.toResponseInputContent(userParts)
 		if err != nil {
 			return nil, err
@@ -332,6 +478,126 @@ func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.Re
 			items = append(items, responses.ResponseInputItemParamOfMessage(contentParts, responses.EasyInputMessageRoleUser))
 		}
 	}
+	return items, nil
+}
+
+type responseDeveloperNoticeItem struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type responseAdditionalToolsItem struct {
+	Role  string                     `json:"role"`
+	Type  string                     `json:"type"`
+	Tools []responses.ToolUnionParam `json:"tools"`
+}
+
+type responseToolSearchArguments struct {
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
+}
+
+type responseToolSearchCallItem struct {
+	Type      string                      `json:"type"`
+	CallID    string                      `json:"call_id"`
+	Execution string                      `json:"execution"`
+	Status    string                      `json:"status"`
+	Arguments responseToolSearchArguments `json:"arguments"`
+}
+
+type responseDeferredFunctionTool struct {
+	Type         string         `json:"type"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description,omitempty"`
+	Parameters   map[string]any `json:"parameters"`
+	Strict       bool           `json:"strict"`
+	DeferLoading bool           `json:"defer_loading"`
+}
+
+type responseToolSearchOutputItem struct {
+	Type      string                         `json:"type"`
+	CallID    string                         `json:"call_id"`
+	Execution string                         `json:"execution"`
+	Status    string                         `json:"status"`
+	Tools     []responseDeferredFunctionTool `json:"tools"`
+}
+
+func buildResponseInlineToolItems(
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+	useSearch bool,
+) ([]responses.ResponseInputItemUnionParam, error) {
+	if useSearch {
+		items := make([]responses.ResponseInputItemUnionParam, 0, len(anchors)*2)
+		for _, anchor := range anchors {
+			if len(anchor.Tools) == 0 {
+				continue
+			}
+			callID := sanitizeToolSearchCallID(anchor.AfterToolCallID)
+			names := make([]string, 0, len(anchor.Tools))
+			deferredTools := make([]responseDeferredFunctionTool, 0, len(anchor.Tools))
+			for _, spec := range anchor.Tools {
+				names = append(names, spec.Name)
+				schema := map[string]any{}
+				if spec.InputSchema != nil {
+					schema = schemaToMap(spec.InputSchema)
+				}
+				deferredTools = append(deferredTools, responseDeferredFunctionTool{
+					Type:         "function",
+					Name:         spec.Name,
+					Description:  spec.Description,
+					Parameters:   schema,
+					Strict:       false,
+					DeferLoading: true,
+				})
+			}
+			query := ""
+			for i, name := range names {
+				if i > 0 {
+					query += " "
+				}
+				query += name
+			}
+			items = append(items,
+				param.Override[responses.ResponseInputItemUnionParam](responseToolSearchCallItem{
+					Type:      "tool_search_call",
+					CallID:    callID,
+					Execution: "client",
+					Status:    "completed",
+					Arguments: responseToolSearchArguments{
+						Query: query,
+						Limit: len(anchor.Tools),
+					},
+				}),
+				param.Override[responses.ResponseInputItemUnionParam](responseToolSearchOutputItem{
+					Type:      "tool_search_output",
+					CallID:    callID,
+					Execution: "client",
+					Status:    "completed",
+					Tools:     deferredTools,
+				}),
+			)
+		}
+		return items, nil
+	}
+
+	specs, instructions := mergeAnchorToolsAndInstructions(anchors)
+	converted, err := toResponseTools(specs)
+	if err != nil {
+		return nil, err
+	}
+	var items []responses.ResponseInputItemUnionParam
+	if header := formatInlineNotice(notice, instructions...); header != "" {
+		items = append(items, param.Override[responses.ResponseInputItemUnionParam](responseDeveloperNoticeItem{
+			Role:    "developer",
+			Content: header,
+		}))
+	}
+	items = append(items, param.Override[responses.ResponseInputItemUnionParam](responseAdditionalToolsItem{
+		Role:  "developer",
+		Type:  "additional_tools",
+		Tools: converted,
+	}))
 	return items, nil
 }
 

@@ -4,12 +4,21 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"strings"
+	"time"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
 	sdkoption "github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/go-kratos/blades/jsonrepair"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/tools"
+	"github.com/go-kratos/feature"
 )
+
+const inlineToolsBetaHeader = "inline-tools-2026-09-15"
+
+type featureStep func(*feature.Registry) error
 
 // Config holds configuration options for the Claude client.
 type Config struct {
@@ -32,6 +41,13 @@ type Config struct {
 	// message, as well as the final system block and the last tool, on every
 	// request. Disabled by default.
 	CacheControl bool
+	// FeatureRegistry optionally supplies a pre-built feature registry for this provider.
+	FeatureRegistry *feature.Registry
+	// Features sets initial feature gate states by name (all gates default to false).
+	Features map[string]bool
+	// FeatureGates sets initial feature gate states from a "Name=true,Other=false" expression.
+	FeatureGates string
+	featureSteps []featureStep
 }
 
 // ModelOption configures a Claude model provider.
@@ -82,11 +98,84 @@ func WithToolInputJSONRepairer(repairer jsonrepair.Repairer) ModelOption {
 	}
 }
 
+// WithFeatures overrides feature gates on this Claude provider instance.
+// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools.
+func WithFeatures(gates map[string]bool) ModelOption {
+	cloned := make(map[string]bool, len(gates))
+	for k, v := range gates {
+		cloned[k] = v
+	}
+	return func(c *Config) {
+		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
+			return model.ApplyFeatures(reg, cloned)
+		})
+	}
+}
+
+// WithFeatureGates applies a comma-separated "Name=true,Other=false" feature
+// gate expression to this Claude provider instance.
+func WithFeatureGates(expr string) ModelOption {
+	return func(c *Config) {
+		c.featureSteps = append(c.featureSteps, func(reg *feature.Registry) error {
+			return model.ApplyFeatureGates(reg, expr)
+		})
+	}
+}
+
+// WithFeatureRegistry binds a caller-managed *feature.Registry to this Claude provider.
+func WithFeatureRegistry(reg *feature.Registry) ModelOption {
+	return func(c *Config) {
+		c.FeatureRegistry = reg
+	}
+}
+
+func ensureFeature(reg *feature.Registry, spec model.FeatureSpec) *feature.Feature {
+	var existing *feature.Feature
+	reg.Visit(func(f *feature.Feature) {
+		if f.Name() == spec.Name {
+			existing = f
+		}
+	})
+	if existing != nil {
+		return existing
+	}
+	return model.MustRegisterFeature(reg, spec)
+}
+
 // NewModel creates a Claude provider from model options.
 func NewModel(modelName string, opts ...ModelOption) model.Provider {
 	config := Config{ToolInputJSONRepairer: jsonrepair.New()}
 	for _, opt := range opts {
 		opt(&config)
+	}
+	reg := config.FeatureRegistry
+	if reg == nil {
+		reg = feature.NewRegistry()
+	}
+	featPromptCache := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeaturePromptCache,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Enable ephemeral cache_control breakpoints on system, tools, and messages",
+	})
+	featInlineTools := ensureFeature(reg, model.FeatureSpec{
+		Name:        model.FeatureInlineTools,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Declare anchored tools inline via inline-tools-2026-09-15 system tool_addition blocks",
+	})
+	var featureErr error
+	if len(config.Features) > 0 {
+		featureErr = model.ApplyFeatures(reg, config.Features)
+	}
+	if featureErr == nil && config.FeatureGates != "" {
+		featureErr = model.ApplyFeatureGates(reg, config.FeatureGates)
+	}
+	for _, step := range config.featureSteps {
+		if featureErr != nil {
+			break
+		}
+		featureErr = step(reg)
 	}
 	sdkOpts := append([]sdkoption.RequestOption(nil), config.RequestOptions...)
 	if config.BaseURL != "" {
@@ -96,17 +185,25 @@ func NewModel(modelName string, opts ...ModelOption) model.Provider {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &Claude{
-		model:  modelName,
-		config: config,
-		client: anthropic.NewClient(sdkOpts...),
+		model:           modelName,
+		config:          config,
+		client:          anthropic.NewClient(sdkOpts...),
+		features:        reg,
+		featPromptCache: featPromptCache,
+		featInlineTools: featInlineTools,
+		featureErr:      featureErr,
 	}
 }
 
 // Claude provides a unified interface for Claude API access.
 type Claude struct {
-	model  string
-	config Config
-	client anthropic.Client
+	model           string
+	config          Config
+	client          anthropic.Client
+	features        *feature.Registry
+	featPromptCache *feature.Feature
+	featInlineTools *feature.Feature
+	featureErr      error
 }
 
 var _ model.Provider = (*Claude)(nil)
@@ -118,11 +215,11 @@ func (m *Claude) Name() string {
 
 // Generate generates content using the Claude API.
 func (m *Claude) Generate(ctx context.Context, req *model.Request) (*model.Response, error) {
-	params, err := m.toClaudeParams(req)
+	params, callOpts, err := m.toClaudeRequest(req)
 	if err != nil {
 		return nil, fmt.Errorf("converting request: %w", err)
 	}
-	message, err := m.client.Messages.New(ctx, *params)
+	message, err := m.client.Messages.New(ctx, *params, callOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("generating content: %w", err)
 	}
@@ -132,12 +229,12 @@ func (m *Claude) Generate(ctx context.Context, req *model.Request) (*model.Respo
 // Stream executes the request and returns model chunks.
 func (m *Claude) Stream(ctx context.Context, req *model.Request) iter.Seq2[*model.Chunk, error] {
 	return func(yield func(*model.Chunk, error) bool) {
-		params, err := m.toClaudeParams(req)
+		params, callOpts, err := m.toClaudeRequest(req)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		streaming := m.client.Messages.NewStreaming(ctx, *params)
+		streaming := m.client.Messages.NewStreaming(ctx, *params, callOpts...)
 		defer streaming.Close()
 		accumulator := newStreamAccumulator(m.config.ToolInputJSONRepairer)
 		for streaming.Next() {
@@ -187,8 +284,24 @@ func (m *Claude) Stream(ctx context.Context, req *model.Request) iter.Seq2[*mode
 	}
 }
 
+func (m *Claude) promptCacheEnabled() bool {
+	return m.config.CacheControl || (m.featPromptCache != nil && m.featPromptCache.Enabled())
+}
+
+func (m *Claude) inlineToolsEnabled() bool {
+	return m.featInlineTools != nil && m.featInlineTools.Enabled()
+}
+
 // toClaudeParams converts Blades model requests and options to Claude MessageNewParams.
 func (m *Claude) toClaudeParams(req *model.Request) (*anthropic.MessageNewParams, error) {
+	params, _, err := m.toClaudeRequest(req)
+	return params, err
+}
+
+func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParams, []sdkoption.RequestOption, error) {
+	if m.featureErr != nil {
+		return nil, nil, m.featureErr
+	}
 	params := &anthropic.MessageNewParams{
 		Model: anthropic.Model(m.model),
 	}
@@ -213,8 +326,40 @@ func (m *Claude) toClaudeParams(req *model.Request) (*anthropic.MessageNewParams
 	if req != nil && req.System != "" {
 		params.System = []anthropic.TextBlockParam{{Text: req.System}}
 	}
+
+	mergedOpts := m.config.ModelOptions
 	if req != nil {
-		for _, msg := range req.Messages {
+		mergedOpts = model.MergeOptions(m.config.ModelOptions, req.Options)
+	}
+	cachingEnabled := m.promptCacheEnabled()
+
+	var callOpts []sdkoption.RequestOption
+	if req != nil {
+		toolSpecs := req.Tools
+		var (
+			byMsgIndex map[int][]model.ResolvedToolAnchor
+			notice     string
+		)
+		if m.inlineToolsEnabled() {
+			anchorReq := *req
+			anchorReq.Options = mergedOpts
+			toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
+			if len(byMsgIndex) > 0 && !canInsertClaudeInlineTools(req.Messages, byMsgIndex) {
+				// Abort to full req.Tools fallback if any anchored tool_result message
+				// is followed by a non-assistant message.
+				toolSpecs = req.Tools
+				byMsgIndex = nil
+			}
+		}
+		if len(byMsgIndex) > 0 {
+			callOpts = append(callOpts, sdkoption.WithHeaderAdd("anthropic-beta", inlineToolsBetaHeader))
+		}
+
+		lastMsgIdx := lastNonNilMessageIndex(req.Messages)
+		for idx, msg := range req.Messages {
+			if msg == nil {
+				continue
+			}
 			switch msg.Role {
 			case model.RoleUser:
 				params.Messages = append(params.Messages, anthropic.NewUserMessage(convertPartsToContent(msg.Parts)...))
@@ -223,22 +368,136 @@ func (m *Claude) toClaudeParams(req *model.Request) (*anthropic.MessageNewParams
 			case model.RoleTool:
 				params.Messages = append(params.Messages, anthropic.NewUserMessage(convertPartsToContent(msg.Parts)...))
 			}
-		}
-		if len(req.Tools) > 0 {
-			tools, err := convertBladesToolsToClaude(req.Tools)
-			if err != nil {
-				return params, fmt.Errorf("converting tools: %w", err)
+			if anchors := byMsgIndex[idx]; len(anchors) > 0 {
+				var tailCache *inlineEphemeralCacheControl
+				if idx == lastMsgIdx && cachingEnabled {
+					cc := cacheControlForScope(mergedOpts, model.CacheScopeMessage)
+					tailCache = &inlineEphemeralCacheControl{
+						Type: "ephemeral",
+						TTL:  string(cc.TTL),
+					}
+				}
+				inlineMsg, err := buildInlineToolAdditionMessage(anchors, notice, tailCache)
+				if err != nil {
+					return params, nil, fmt.Errorf("converting inline tools: %w", err)
+				}
+				params.Messages = append(params.Messages, inlineMsg)
 			}
-			params.Tools = tools
 		}
-		applyModelOptions(params, model.MergeOptions(m.config.ModelOptions, req.Options))
-	} else {
-		applyModelOptions(params, m.config.ModelOptions)
+		if len(toolSpecs) > 0 {
+			claudeTools, err := convertBladesToolsToClaude(toolSpecs)
+			if err != nil {
+				return params, nil, fmt.Errorf("converting tools: %w", err)
+			}
+			params.Tools = claudeTools
+		}
 	}
-	if m.config.CacheControl {
-		applyEphemeralCache(params)
+	applyModelOptions(params, mergedOpts)
+	if cachingEnabled {
+		applyEphemeralCacheWithOptions(params, mergedOpts)
 	}
-	return params, nil
+	return params, callOpts, nil
+}
+
+func lastNonNilMessageIndex(messages []*model.Message) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i] != nil {
+			return i
+		}
+	}
+	return -1
+}
+
+func canInsertClaudeInlineTools(messages []*model.Message, byMsgIndex map[int][]model.ResolvedToolAnchor) bool {
+	for idx := range byMsgIndex {
+		if idx < 0 || idx >= len(messages) || messages[idx] == nil || messages[idx].Role != model.RoleTool {
+			return false
+		}
+		for next := idx + 1; next < len(messages); next++ {
+			if messages[next] == nil {
+				continue
+			}
+			if messages[next].Role != model.RoleAssistant {
+				return false
+			}
+			break
+		}
+	}
+	return true
+}
+
+type inlineSystemMessage struct {
+	Role    string              `json:"role"`
+	Content []inlineSystemBlock `json:"content"`
+}
+
+type inlineSystemBlock struct {
+	Type         string                       `json:"type"`
+	Text         string                       `json:"text,omitempty"`
+	Tool         *inlineToolAdditionPayload   `json:"tool,omitempty"`
+	CacheControl *inlineEphemeralCacheControl `json:"cache_control,omitempty"`
+}
+
+type inlineToolAdditionPayload struct {
+	Type       string              `json:"type"`
+	Definition anthropic.ToolParam `json:"definition"`
+}
+
+type inlineEphemeralCacheControl struct {
+	Type string `json:"type"`
+	TTL  string `json:"ttl,omitempty"`
+}
+
+func buildInlineToolAdditionMessage(
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+	tailCache *inlineEphemeralCacheControl,
+) (anthropic.MessageParam, error) {
+	var (
+		specs        []tools.ToolSpec
+		instructions []string
+	)
+	for _, a := range anchors {
+		specs = append(specs, a.Tools...)
+		if inst := strings.TrimSpace(a.Instructions); inst != "" {
+			instructions = append(instructions, inst)
+		}
+	}
+	toolParams, err := convertBladesToolsToClaudeParams(specs)
+	if err != nil {
+		return anthropic.MessageParam{}, err
+	}
+
+	var headerParts []string
+	if notice != "" {
+		headerParts = append(headerParts, notice)
+	}
+	headerParts = append(headerParts, instructions...)
+	header := strings.Join(headerParts, "\n\n")
+
+	blocks := make([]inlineSystemBlock, 0, len(toolParams)+1)
+	if header != "" {
+		blocks = append(blocks, inlineSystemBlock{
+			Type: "text",
+			Text: header,
+		})
+	}
+	for _, tp := range toolParams {
+		blocks = append(blocks, inlineSystemBlock{
+			Type: "tool_addition",
+			Tool: &inlineToolAdditionPayload{
+				Type:       "tool_definition",
+				Definition: tp,
+			},
+		})
+	}
+	if tailCache != nil && len(blocks) > 0 {
+		blocks[len(blocks)-1].CacheControl = tailCache
+	}
+	return param.Override[anthropic.MessageParam](inlineSystemMessage{
+		Role:    "system",
+		Content: blocks,
+	}), nil
 }
 
 func applyModelOptions(params *anthropic.MessageNewParams, opts []model.Option) {
@@ -270,20 +529,44 @@ func applyModelOptions(params *anthropic.MessageNewParams, opts []model.Option) 
 // applyEphemeralCache stamps an ephemeral cache_control breakpoint on the last
 // block of each cacheable section: system, tools, and messages.
 func applyEphemeralCache(params *anthropic.MessageNewParams) {
+	applyEphemeralCacheWithOptions(params, nil)
+}
+
+func applyEphemeralCacheWithOptions(params *anthropic.MessageNewParams, opts []model.Option) {
 	if len(params.System) > 0 {
-		params.System[len(params.System)-1].CacheControl = anthropic.NewCacheControlEphemeralParam()
+		params.System[len(params.System)-1].CacheControl = cacheControlForScope(opts, model.CacheScopeSystem)
 	}
 	if len(params.Tools) > 0 {
 		if cc := params.Tools[len(params.Tools)-1].GetCacheControl(); cc != nil {
-			*cc = anthropic.NewCacheControlEphemeralParam()
+			*cc = cacheControlForScope(opts, model.CacheScopeTool)
 		}
 	}
 	if len(params.Messages) > 0 {
 		last := &params.Messages[len(params.Messages)-1]
 		if len(last.Content) > 0 {
 			if cc := last.Content[len(last.Content)-1].GetCacheControl(); cc != nil {
-				*cc = anthropic.NewCacheControlEphemeralParam()
+				*cc = cacheControlForScope(opts, model.CacheScopeMessage)
 			}
 		}
 	}
+}
+
+func cacheControlForScope(opts []model.Option, scope model.CacheScope) anthropic.CacheControlEphemeralParam {
+	cc := anthropic.NewCacheControlEphemeralParam()
+	for _, opt := range opts {
+		ch, ok := opt.(model.CacheHint)
+		if !ok || ch.TTL <= 0 {
+			continue
+		}
+		if ch.Scope != "" && ch.Scope != scope {
+			continue
+		}
+		if ch.TTL >= time.Hour {
+			cc.TTL = anthropic.CacheControlEphemeralTTLTTL1h
+		} else {
+			cc.TTL = anthropic.CacheControlEphemeralTTLTTL5m
+		}
+		break
+	}
+	return cc
 }

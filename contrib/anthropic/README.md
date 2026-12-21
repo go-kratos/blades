@@ -81,3 +81,19 @@ req.Options = []model.Option{
     model.ParallelToolCalls{Enabled: true},
 }
 ```
+
+## Feature Gates (Prompt Caching & Inline Tool Anchoring)
+
+Each `NewModel` instance owns an isolated `github.com/go-kratos/feature` registry with all gates disabled by default:
+
+- `model.FeaturePromptCache` (`"PromptCache"`): stamps ephemeral `cache_control` breakpoints on the last system block, last baseline tool, and last message block (alongside `Config.CacheControl`, respecting `model.CacheHint.TTL` `5m`/`1h`).
+- `model.FeatureInlineTools` (`"InlineTools"`): merges header `anthropic-beta: inline-tools-2026-09-15`, keeps baseline `tools[]` unchanged via `model.ResolveToolAnchors`, and inserts a `role: "system"` `tool_addition` message after the anchored `tool_result` user message (shifting the tail `cache_control` breakpoint onto the last `tool_addition` block when at tail, or falling back to full `tools[]` if followed by a non-assistant message).
+
+```go
+provider := anthropic.NewModel("claude-sonnet-4-6",
+    anthropic.WithFeatures(map[string]bool{
+        model.FeaturePromptCache: true,
+        model.FeatureInlineTools: true,
+    }),
+)
+```
