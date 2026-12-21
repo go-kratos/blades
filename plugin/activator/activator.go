@@ -16,6 +16,7 @@ import (
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -527,25 +528,34 @@ func (p *Plugin) restorableEntries(parts []content.Part) []string {
 	var ids []string
 	for _, part := range parts {
 		txt, ok := part.(content.Text)
-		if !ok {
+		if !ok || !gjson.Valid(txt.Text) {
 			continue
 		}
-		var out activateToolsOutput
-		if err := json.Unmarshal([]byte(txt.Text), &out); err != nil {
-			continue
-		}
-		for _, item := range out.Activated {
-			entry, exists := p.entryByID[item.ID]
-			if !exists {
-				continue
-			}
-			if !slices.Equal(item.Tools, entry.toolNames) {
+		for _, item := range gjson.Get(txt.Text, "activated").Array() {
+			entry, exists := p.entryByID[item.Get("id").String()]
+			if !exists || !matchesToolNames(item.Get("tools"), entry.toolNames) {
 				continue
 			}
 			ids = append(ids, entry.ID)
 		}
 	}
 	return ids
+}
+
+func matchesToolNames(raw gjson.Result, expected []string) bool {
+	if !raw.IsArray() {
+		return false
+	}
+	items := raw.Array()
+	if len(items) != len(expected) {
+		return false
+	}
+	for i, elem := range items {
+		if elem.Type != gjson.String || elem.String() != expected[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s activationState) isToolVisible(toolName string) bool {
@@ -732,22 +742,16 @@ func (t activateToolsTool) Spec() tools.ToolSpec {
 }
 
 func (t activateToolsTool) Handle(_ context.Context, input json.RawMessage) (*tools.Result, error) {
-	var req struct {
-		Identifiers []string `json:"identifiers"`
-		Reason      string   `json:"reason"`
-	}
-	if err := json.Unmarshal(input, &req); err != nil {
-		return nil, fmt.Errorf("invalid activate_tools arguments: %w", err)
-	}
-	if len(req.Identifiers) == 0 {
-		return nil, errors.New("identifiers must contain at least one toolkit identifier")
+	identifiers, err := parseIdentifierList(input)
+	if err != nil {
+		return nil, err
 	}
 
 	out := activateToolsOutput{
-		Activated: make([]activatedEntryInfo, 0, len(req.Identifiers)),
+		Activated: make([]activatedEntryInfo, 0, len(identifiers)),
 	}
-	seenResolved := make(map[string]struct{}, len(req.Identifiers))
-	for _, rawID := range req.Identifiers {
+	seenResolved := make(map[string]struct{}, len(identifiers))
+	for _, rawID := range identifiers {
 		resolvedID, ok := t.plugin.resolveIdentifier(rawID)
 		if !ok {
 			trimmed := strings.TrimSpace(rawID)
@@ -781,4 +785,26 @@ func (t activateToolsTool) Handle(_ context.Context, input json.RawMessage) (*to
 		return nil, fmt.Errorf("marshal activate_tools result: %w", err)
 	}
 	return tools.TextResult(string(encoded)), nil
+}
+
+func parseIdentifierList(input json.RawMessage) ([]string, error) {
+	if !gjson.ValidBytes(input) {
+		return nil, errors.New("invalid activate_tools arguments: malformed JSON")
+	}
+	raw := gjson.GetBytes(input, "identifiers")
+	if !raw.IsArray() {
+		return nil, errors.New("identifiers must contain at least one toolkit identifier")
+	}
+	items := raw.Array()
+	if len(items) == 0 {
+		return nil, errors.New("identifiers must contain at least one toolkit identifier")
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Type != gjson.String {
+			return nil, errors.New("invalid activate_tools arguments: identifiers must be strings")
+		}
+		out = append(out, item.String())
+	}
+	return out, nil
 }

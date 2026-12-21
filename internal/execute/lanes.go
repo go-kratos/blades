@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/tools"
+	"github.com/tidwall/gjson"
 )
 
 type resourceLaneKey struct {
@@ -87,25 +88,15 @@ func appendToKeyedLane[K comparable](lanes *[][]int, laneByKey map[K]int, key K,
 }
 
 func extractSerializeResource(raw json.RawMessage, argName string) (string, bool) {
-	if len(raw) == 0 {
+	if !gjson.ValidBytes(raw) {
 		return "", false
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return "", false
-	}
-	rawVal, exists := fields[argName]
-	if !exists || len(rawVal) == 0 {
-		return "", false
-	}
-	var str string
-	if err := json.Unmarshal(rawVal, &str); err == nil {
-		trimmed := strings.TrimSpace(str)
+	res := gjson.GetBytes(raw, gjson.Escape(argName))
+	switch res.Type {
+	case gjson.String, gjson.Number, gjson.True, gjson.False:
+		trimmed := strings.TrimSpace(res.String())
 		return trimmed, trimmed != ""
-	}
-	trimmed := strings.TrimSpace(string(rawVal))
-	if trimmed == "" || trimmed == "null" || trimmed[0] == '{' || trimmed[0] == '[' {
+	default:
 		return "", false
 	}
-	return trimmed, true
 }

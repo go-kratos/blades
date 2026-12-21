@@ -2,7 +2,6 @@ package skills
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path"
 	"sort"
@@ -12,6 +11,7 @@ import (
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
+	"github.com/tidwall/gjson"
 )
 
 // Runtime owns the skill disclosure state for one agent run.
@@ -88,26 +88,25 @@ func (r *Runtime) DisclosureFromMessages(messages []*model.Message) Disclosure {
 func (r *Runtime) restorableSkill(parts []content.Part) (string, bool) {
 	for _, part := range parts {
 		textPart, ok := part.(content.Text)
-		if !ok {
+		if !ok || !gjson.Valid(textPart.Text) {
 			continue
 		}
-		var loaded struct {
-			Name         string         `json:"skill_name"`
-			Instructions string         `json:"instructions"`
-			Frontmatter  map[string]any `json:"frontmatter"`
-		}
-		if err := json.Unmarshal([]byte(textPart.Text), &loaded); err != nil {
+		fields := gjson.GetMany(textPart.Text, "skill_name", "instructions", "frontmatter.allowed-tools")
+		if fields[0].Type != gjson.String || fields[1].Type != gjson.String {
 			continue
 		}
-		entry, found := r.toolset.skillByName[loaded.Name]
-		if !found || loaded.Instructions != entry.skill.Instruction() {
+		if fields[2].Exists() && fields[2].Type != gjson.String {
 			continue
 		}
-		allowedTools, _ := loaded.Frontmatter["allowed-tools"].(string)
-		if allowedTools != entry.frontmatter.AllowedTools {
+		name := fields[0].String()
+		entry, found := r.toolset.skillByName[name]
+		if !found || fields[1].String() != entry.skill.Instruction() {
 			continue
 		}
-		return loaded.Name, true
+		if fields[2].String() != entry.frontmatter.AllowedTools {
+			continue
+		}
+		return name, true
 	}
 	return "", false
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/go-kratos/blades/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type functionalTool struct {
@@ -123,11 +124,8 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 	writeFile := tools.SerializeBy(functionalTool{
 		name: "write_file",
 		fn: func(_ context.Context, input json.RawMessage) (*tools.Result, error) {
-			var args struct {
-				Path string `json:"path"`
-			}
-			_ = json.Unmarshal(input, &args)
-			switch args.Path {
+			filePath := gjson.GetBytes(input, "path").String()
+			switch filePath {
 			case "/a.txt":
 				if activeOnPathA.Add(1) > 1 {
 					overlapFailure.Store(true)
@@ -145,18 +143,15 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 			case "/b.txt":
 				closeOnce.Do(func() { close(pathBStarted) })
 			}
-			return tools.TextResult("wrote " + args.Path), nil
+			return tools.TextResult("wrote " + filePath), nil
 		},
 	}, "path")
 
 	editFile := tools.SerializeBy(functionalTool{
 		name: "edit_file",
 		fn: func(_ context.Context, input json.RawMessage) (*tools.Result, error) {
-			var args struct {
-				Path string `json:"path"`
-			}
-			_ = json.Unmarshal(input, &args)
-			if args.Path == "/a.txt" {
+			filePath := gjson.GetBytes(input, "path").String()
+			if filePath == "/a.txt" {
 				if activeOnPathA.Add(1) > 1 {
 					overlapFailure.Store(true)
 				}
@@ -165,24 +160,21 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 				mu.Unlock()
 				activeOnPathA.Add(-1)
 			}
-			return tools.TextResult("edited " + args.Path), nil
+			return tools.TextResult("edited " + filePath), nil
 		},
 	}, "path")
 
 	postMsg := tools.Ordered(functionalTool{
 		name: "post_message",
 		fn: func(_ context.Context, input json.RawMessage) (*tools.Result, error) {
-			var args struct {
-				Seq string `json:"seq"`
-			}
-			_ = json.Unmarshal(input, &args)
-			if args.Seq == "1" {
+			seq := gjson.GetBytes(input, "seq").String()
+			if seq == "1" {
 				time.Sleep(15 * time.Millisecond)
 			}
 			mu.Lock()
-			orderedLog = append(orderedLog, args.Seq)
+			orderedLog = append(orderedLog, seq)
 			mu.Unlock()
-			return tools.TextResult("posted " + args.Seq), nil
+			return tools.TextResult("posted " + seq), nil
 		},
 	})
 
