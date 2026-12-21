@@ -1,0 +1,145 @@
+package activator_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/go-kratos/blades/content"
+	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
+	"github.com/go-kratos/blades/plugin/activator"
+	"github.com/go-kratos/blades/prompt"
+	"github.com/go-kratos/blades/tools"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type dummyTool struct {
+	name string
+	desc string
+}
+
+func (t dummyTool) Spec() tools.ToolSpec {
+	return tools.ToolSpec{Name: t.name, Description: t.desc}
+}
+
+func (t dummyTool) Handle(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
+	return tools.TextResult("ok:" + t.name), nil
+}
+
+func TestActivatorValidationAndXMLCatalog(t *testing.T) {
+	t.Parallel()
+
+	assert.ErrorContains(t, activator.NewPlugin(activator.Entry{}).Validate(), "entry ID must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin(activator.Entry{ID: "empty"}).Validate(), "must declare at least one tool")
+	assert.ErrorContains(t, activator.NewPlugin(
+		activator.Entry{ID: "a", Tools: []tools.Tool{dummyTool{name: "shared"}}},
+		activator.Entry{ID: "b", Tools: []tools.Tool{dummyTool{name: "shared"}}},
+	).Validate(), `claimed by both "a" and "b"`)
+
+	p := activator.NewPlugin(
+		activator.Entry{
+			ID:          "github",
+			Name:        "GitHub <Cloud>",
+			Description: "PRs & Issues",
+			Tools:       []tools.Tool{dummyTool{name: "gh_pr_list"}},
+		},
+	)
+	require.NoError(t, p.Validate())
+
+	parts, err := p.Prompt().Build(context.Background())
+	require.NoError(t, err)
+	text, err := prompt.JoinText(parts)
+	require.NoError(t, err)
+	assert.Contains(t, text, `<available_tools`)
+	assert.Contains(t, text, `identifier="github" name="GitHub &lt;Cloud&gt;">PRs &amp; Issues</tool>`)
+}
+
+func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
+	t.Parallel()
+
+	ghList := dummyTool{name: "gh_pr_list", desc: "List PRs"}
+	linearCreate := dummyTool{name: "linear_issue_create", desc: "Create issue"}
+
+	p := activator.New(
+		[]activator.Entry{
+			{
+				ID:           "github",
+				Name:         "GitHub",
+				Description:  "GitHub connector",
+				Instructions: "Always pass owner/repo.",
+				Tools:        []tools.Tool{ghList},
+			},
+			{
+				ID:          "linear",
+				Name:        "Linear",
+				Description: "Linear connector",
+				Tools:       []tools.Tool{linearCreate},
+			},
+		},
+		activator.WithAnchorInstructions(true),
+	)
+	require.NoError(t, p.Validate())
+
+	initialTools := p.Tools()
+	plan0, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: initialTools})
+	require.NoError(t, err)
+	require.Len(t, plan0.Tools, 1)
+	assert.Equal(t, activator.ToolActivateToolsName, plan0.Tools[0].Spec().Name)
+
+	// Calling an unactivated tool through the turn resolver returns ErrResolveFeedback.
+	resolved, err := plan0.Resolver.Resolve(context.Background(), "gh_pr_list")
+	assert.Nil(t, resolved)
+	fb, ok := tools.IsResolveFeedback(err)
+	require.True(t, ok)
+	assert.Contains(t, fb.Message, `call activate_tools with identifier "github" first`)
+
+	// Execute activate_tools using case-insensitive Name ("GITHUB"), unique sub-tool name ("linear_issue_create"), and unknown ID.
+	res, err := plan0.Tools[0].Handle(
+		context.Background(),
+		json.RawMessage(`{"identifiers":["GITHUB","linear_issue_create","nonexistent"],"reason":"Manage PR and issue"}`),
+	)
+	require.NoError(t, err)
+
+	msgs := []*model.Message{
+		{Role: model.RoleAssistant, Parts: []content.Part{
+			content.ToolUse{ID: "act_1", Name: activator.ToolActivateToolsName, Input: json.RawMessage(`{"identifiers":["GITHUB","linear_issue_create"],"reason":"test"}`)},
+		}},
+		{Role: model.RoleTool, Parts: []content.Part{
+			content.ToolResult{ID: "act_1", Name: activator.ToolActivateToolsName, Parts: res.Parts},
+		}},
+	}
+
+	plan1, err := p.PlanTurn(context.Background(), plugin.TurnContext{
+		Messages: msgs,
+		Tools:    initialTools,
+	})
+	require.NoError(t, err)
+	assert.Len(t, plan1.Tools, 3)
+	require.Len(t, plan1.Anchors.Anchors, 1)
+	assert.Equal(t, "act_1", plan1.Anchors.Anchors[0].AfterToolCallID)
+	assert.Equal(t, []string{"gh_pr_list", "linear_issue_create"}, plan1.Anchors.Anchors[0].ToolNames)
+	assert.Equal(t, "Always pass owner/repo.", plan1.Anchors.Anchors[0].Instructions)
+
+	// Re-activating "github" reports already_active.
+	res2, err := plan1.Tools[0].Handle(
+		context.Background(),
+		json.RawMessage(`{"identifiers":["github"],"reason":"again"}`),
+	)
+	require.NoError(t, err)
+	assert.Contains(t, res2.Parts[0].(content.Text).Text, `"already_active":["github"]`)
+}
+
+func TestActivatorFromToolsAndMerge(t *testing.T) {
+	t.Parallel()
+
+	p1 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t1", desc: "Tool 1"})...)
+	p2 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t2", desc: "Tool 2"})...)
+	merged, err := p1.Merge(p2)
+	require.NoError(t, err)
+
+	mp := merged.(*activator.Plugin)
+	require.NoError(t, mp.Validate())
+	assert.Len(t, mp.Tools(), 3) // activate_tools + t1 + t2
+}

@@ -1,0 +1,202 @@
+---
+type: design
+title: Plugin 扩展与按需工具激活系统
+date: 2026-12-21
+status: implemented
+author: blades
+parent: design-agent-framework.md
+related: [design-agent-framework.md, design-tool-system.md, design-hook-extension.md, design-skills.md, design-model-provider.md]
+tags: [agentos, plugin, skills, activator, inline-tools, concurrency, lanes]
+---
+
+# Plugin 扩展与按需工具激活系统
+
+## 背景与动机
+
+### 现状
+
+Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`tools.Tool` / `tools.Resolver`、`policy.Policy`、`hook.Hook`、`compact.Compactor` 与 `model.ToolAnchors`。然而当开发者构建一个完整的高级 Agent 特性（例如 Skills 渐进式披露、按需工具激活器、带权限与工作区锁的文件系统套件、Memory 工具集、任务/计划管理）时，单一特性往往需要同时横跨多个扩展点：
+
+1. **配套 System Prompt**（使用指南或轻量目录，如 `<available_skills>` / `<available_tools>`）。
+2. **一组内聚工具或动态 Resolver**，以及同批次调用间的并发/互斥调度规则（如同一路径的 `write_file` 与 `edit_file` 串行化）。
+3. **Turn 级工具可见性裁剪与内联锚定（`model.ToolAnchors`）**，在压缩前估算真实 token 预算、在压缩后根据可见消息历史决定 `Request.Tools`、附加内联锚点并冻结当前 tool wave 的可执行工具集。
+4. **插件自带的 `policy.Policy` 与 `hook.Hook`**，以及每次 `Agent.Run` 的独立运行态隔离。
+
+此前 `skills/` 为了获得上述能力，不得不把 `*skills.Toolset`、`*skills.Runtime` 和 `skills.Disclosure` 直接硬编码进根包 `llmAgent`、`contextBuilder` 与 `agentLoop`。
+
+### 问题
+
+1. **根包耦合具体高级特性**：若每新增一种高级能力（如按需工具激活器 `activator`、Memory 插件、Workspace 插件）都修改 `llmAgent` 与 `contextBuilder`，根包会迅速膨胀并违背最小核心原则。
+2. **Hook 无法覆盖工具披露与执行波次门控**：`hook.BeforeModel` 仅在压缩完成后修改 `*model.Request`，无法参与压缩前的工具集 token 计数，也无法向 `agentLoop` 贡献工具或过滤当前 tool wave 的 `execute.Runtime` 与 `tools.Resolver`。
+3. **并行 Tool Wave 缺乏声明式顺序/资源互斥控制**：`agentLoop` 默认对单次响应中的所有 `ToolUse` 全并发启动 goroutine；当模型在同一批次发出顺序敏感调用（如连续发送消息）或同资源写操作（如对同一文件先 `write_file` 再 `edit_file`）时，缺少框架级的车道（lane）调度机制。
+
+### 目标
+
+- **Plugin 优先的高级特性抽象**：借鉴 LobeHub 插件分层思想，提供轻量、Go 惯用的 `plugin/` 包；高级能力统一封装为 `plugin.Plugin`，通过 `blades.WithPlugins(...)` 装配。
+- **彻底解耦根包与 `skills/`**：根包运行循环与上下文构建器只依赖 `plugin/` 抽象，不再包含任何 `skills` 专属字段或分支；保留 `blades.WithSkills(...)` 作为 `WithPlugins(skills.NewPlugin(...))` 的便捷语法糖。
+- **内建 LobeHub 风格按需工具激活插件（`plugin/activator`）**：支持 `<available_tools>` 目录注入、`activate_tools` 按需激活、基于消息历史的确定性状态恢复、未激活调用的 `tools.ErrResolveFeedback` 引导，以及 `model.ToolAnchors` 零前缀失效内联注入。
+- **声明式 Tool-Wave 车道调度（`Ordered` / `SerializeBy`）**：在 `tools/` 与运行循环中支持同批次顺序执行车道与按参数值互斥车道，且不污染发往模型的 `tools.ToolSpec` JSON Schema。
+
+## 方案设计
+
+### 方案概述
+
+新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与五大 AgentOS 扩展缝隙：`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`PromptProvider`、`ToolProvider`、`ResolverProvider`、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
+
+### 架构设计
+
+```mermaid
+flowchart TD
+    subgraph Plugins["Capability Plugins"]
+        SK["skills.Plugin (SKILL.md progressive disclosure)"]
+        AC["activator.Plugin (LobeHub-style activate_tools)"]
+        CU["Custom Domain Plugins (plugin.New / plugin.Base)"]
+    end
+
+    subgraph CorePlugin["plugin/ Package"]
+        PI["Plugin + Lifecycle (Validator / Merger / Runner)"]
+        CAP["Capabilities (Prompt / Tools / Resolver / TurnPlanner / Policy / Hook)"]
+    end
+
+    subgraph RootRuntime["Root blades Runtime"]
+        CB["contextBuilder (System + Pre/Post-Compact TurnPlan + ToolAnchors)"]
+        AL["agentLoop (Hooks + Policy Chain + Lane Scheduler)"]
+    end
+
+    subgraph ToolsPkg["tools/ Package"]
+        SC["ScheduledTool (Ordered / SerializeBy / Scope)"]
+    end
+
+    SK --> PI
+    AC --> PI
+    CU --> PI
+    PI --> CAP
+    CAP --> CB
+    CAP --> AL
+    SC --> AL
+```
+
+### 详细设计
+
+#### 1. `plugin/` 核心接口与组合器
+
+`plugin/` 仅向下依赖 `content`、`tools`、`model`、`prompt`、`policy`、`hook`，不反向依赖根包 `blades`，保持包依赖图严格有向无环：
+
+```go
+package plugin
+
+type Plugin interface {
+    Name() string
+}
+
+// 构造期校验与同名合并（如 Fork 时追加 Skills）
+type Validator interface {
+    Validate() error
+}
+
+type Merger interface {
+    Merge(other Plugin) (Plugin, error)
+}
+
+// 单次 Agent.Run 运行态隔离；无状态插件无需实现
+type Runner interface {
+    NewRun(ctx context.Context) (Plugin, error)
+}
+
+// 五大 AgentOS 扩展能力（按需实现）
+type PromptProvider   interface { Prompt() prompt.Builder }
+type ToolProvider     interface { Tools() []tools.Tool }
+type ResolverProvider interface { Resolver() tools.Resolver }
+type PolicyProvider   interface { Policy() policy.Policy }
+type HookProvider     interface { Hook() hook.Hook }
+
+type TurnContext struct {
+    Messages []*model.Message
+    Tools    []tools.Tool
+    Resolver tools.Resolver
+}
+
+type TurnPlan struct {
+    Tools    []tools.Tool
+    Resolver tools.Resolver
+    Anchors  model.ToolAnchors
+}
+
+type TurnPlanner interface {
+    PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error)
+}
+```
+
+为降低自定义插件编写成本，`plugin/` 同时提供：
+
+- **`plugin.Base`**：可嵌入的基础结构体（提供 `Name()`），结构体插件只需实现所需的可选接口。
+- **`plugin.New(name, opts...)`**：函数式构造器（`WithInstruction`、`WithPrompt`、`WithTools`、`WithResolver`、`WithPolicy`、`WithHook`、`WithTurnPlanner`、`WithValidator`），数行代码即可把一组工具、提示词、策略与生命周期钩子封装为独立插件。
+- **`plugin.ChainResolvers(resolvers...)`**：组合多个 `tools.Resolver`（保留 `tools.DynamicResolver` 能力；当某个 Resolver 返回 `tools.ErrResolveFeedback` 时，仅在后续 Resolver 均未命中该工具时才将引导错误返回给模型）。
+
+#### 2. Tool-Wave 车道调度（`tools.Schedule`）
+
+借鉴 LobeHub `LobeChatPluginApi` 的 `ordered` 与 `serializeBy` 设计，在 `tools/` 中新增纯框架侧调度声明（绝不序列化进模型可见的 `ToolSpec`）：
+
+```go
+package tools
+
+type Schedule struct {
+    // Ordered 将同作用域内标记为 Ordered 的调用放入同一 FIFO 车道按模型输出顺序串行执行。
+    Ordered bool
+    // SerializeBy 指定顶层 JSON 参数名（如 "path"）；同作用域且该参数非空值相同的调用进入同一互斥车道按顺序执行，不同资源值仍并发执行。
+    SerializeBy string
+    // Scope 限定 Ordered 与 SerializeBy 的协调命名空间；插件提供的工具在 Scope 为空时自动默认填充为 Plugin.Name()。
+    Scope string
+}
+
+type ScheduledTool interface {
+    Tool
+    Schedule() Schedule
+}
+
+func WithSchedule(t Tool, s Schedule) Tool
+func Ordered(t Tool) Tool
+func SerializeBy(t Tool, arg string) Tool
+```
+
+在 `agentLoop.executeToolWave` 中：
+
+1. `BeforeTool` 仍按模型输出的源顺序执行（若 Hook 改写了 `call.Input`，后续车道规划读取改写后的最终参数）。
+2. `event.ToolStart` 仍按源顺序发出。
+3. 车道规划器将调用下标划分为若干车道（`[][]int`）：
+   - `Ordered == true`：归入 `(Scope, ordered)` 车道；
+   - `SerializeBy != ""` 且从 `call.Input` 解析出非空标量资源键 `resource`：归入 `(Scope, resource)` 车道；
+   - 其余调用各自独立单元素车道。
+4. 每条车道启动一个 goroutine 顺序执行其内部调用，车道之间并发执行；`AfterTool` / `event.ToolEnd` 按完成顺序发出，最终 `content.ToolResult` 仍按源顺序写入 `Session`。
+
+#### 3. 根包装配与运行流程
+
+`blades.NewAgent` 与 `blades.Fork` 通过 `blades.WithPlugins(plugins ...plugin.Plugin)` 收集插件，并在构造阶段执行同名 `Merger` 合并、重名冲突检测与 `Validator.Validate()` 快速失败校验。
+
+每次 `Agent.Run` 启动时：
+
+1. 调用实现 `plugin.Runner` 的插件生成本次 Run 独立的插件实例切片。
+2. 汇总静态工具、组合 `Resolver`、拼接 `Policy`（`policy.Chain(pluginPolicies..., agentPolicy)`）与 `Hook`（`[pluginHooks..., agentHooks...]`）。
+3. 每个 Turn 在 `contextBuilder` 中：
+   - 拼接 `[agent.promptBuilders..., pluginPrompts...]` 生成稳定 `Request.System`。
+   - **压缩前**：对候选工具运行所有 `TurnPlanner.PlanTurn`，以真实可见工具集计算 token 数并判断是否触发 `Compactor.Compact`。
+   - **压缩后**：基于压缩后的 `Messages` 重新运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
+
+#### 4. `skills/` 迁移为标准 Plugin
+
+`skills/` 保持顶层包路径 `github.com/go-kratos/blades/skills` 与现有全部公开 API 不变，新增 `skills.NewPlugin(skillList ...Skill) *Plugin`：
+
+- 实现 `Plugin`（`Name() == "skills"`）、`Validator`、`Merger`、`Runner`、`PromptProvider`、`ToolProvider`、`TurnPlanner`。
+- 根包 `agent.go`、`context_builder.go`、`agent_loop.go`、`fork.go` 移除所有 `skills` 字段与导入；`option.go` 中的 `blades.WithSkills(skillList...)` 简化为 `WithPlugins(skills.NewPlugin(skillList...))`。
+
+#### 5. `plugin/activator`（LobeHub 风格按需工具激活插件）
+
+新增 `github.com/go-kratos/blades/plugin/activator`，将大批量工具、MCP 工具集或其他重型插件转为按需披露：
+
+- **`activator.Entry`**：描述一个可按需激活的单元（`ID`、`Name`、`Description`、`Instructions`、`Tools []tools.Tool`），并提供便捷构造器 `activator.FromTools(ts...)` 与 `activator.FromPlugin(p, desc)`。
+- **固定前缀友好设计**：
+  - `Prompt()` 向 System Prompt 注入静态的 `<available_tools>` XML 目录与激活指引，运行期绝不改写 `Request.System`。
+  - 始终暴露 `activate_tools`（参数 `identifiers []string`、`reason string`），支持按精确 Entry ID、大小写不敏感名称或唯一子工具函数名解析目标 Entry，在 `ToolResult` 中返回激活确认与 Entry 的 `Instructions`。
+- **基于消息历史的状态推导与内联锚定**：
+  - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_tools` `ToolResult`：未激活 Entry 的工具从 `Request.Tools` 中隐藏；已激活 Entry 的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
+  - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用候选池中的工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_tools` 激活对应 `ID`。

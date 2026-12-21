@@ -4,6 +4,7 @@ import (
 	"github.com/go-kratos/blades/compact"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/skills"
@@ -42,11 +43,20 @@ func WithToolsResolver(r tools.Resolver) AgentOption {
 	}
 }
 
-// WithSkills adds reusable instructions that the model can load on demand.
-func WithSkills(skillList ...skills.Skill) AgentOption {
+// WithPlugins registers modular capability plugins on the agent.
+func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 	return func(a *llmAgent) {
-		a.skills = append(a.skills, skillList...)
+		a.plugins = append(a.plugins, plugins...)
 	}
+}
+
+// WithSkills adds reusable instructions that the model can load on demand.
+// It is shorthand for WithPlugins(skills.NewPlugin(skillList...)).
+func WithSkills(skillList ...skills.Skill) AgentOption {
+	if len(skillList) == 0 {
+		return func(*llmAgent) {}
+	}
+	return WithPlugins(skills.NewPlugin(skillList...))
 }
 
 // WithPolicy sets the tool invocation policy.

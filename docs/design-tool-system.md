@@ -76,7 +76,7 @@ func (EchoTool) Handle(ctx context.Context, input json.RawMessage) (*tools.Resul
 }
 ```
 
-工具调用批次由模型决定：如果 provider 返回多个 `content.ToolUse`，Agent Loop 会把这批调用并发执行；如果需要模型一次最多返回一个工具调用，应在 provider 构造时关闭并发工具调用（例如 OpenAI `parallel_tool_calls=false`、Claude `disable_parallel_tool_use=true`）。只需要保护工具内部资源时，推荐工具内部锁或资源池。
+工具调用批次由模型决定：如果 provider 返回多个 `content.ToolUse`，Agent Loop 默认把这批调用并发执行；如果需要模型一次最多返回一个工具调用，应在 provider 构造时关闭并发工具调用（例如 OpenAI `parallel_tool_calls=false`、Claude `disable_parallel_tool_use=true`）。当允许模型批量发出多个工具调用，但需要在框架层约束同批次调用间的顺序或同资源互斥时，可通过 `tools.ScheduledTool` 包装工具（`tools.Ordered(t)` 或 `tools.SerializeBy(t, "path")`，详见 [design-plugin.md](design-plugin.md) §2），该元数据仅用于运行时车道调度，绝不进入发往模型的 `ToolSpec` JSON Schema。
 
 ## 3. Result
 

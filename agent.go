@@ -8,10 +8,10 @@ import (
 	"github.com/go-kratos/blades/event"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/session"
-	"github.com/go-kratos/blades/skills"
 	"github.com/go-kratos/blades/tools"
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -38,8 +38,7 @@ type llmAgent struct {
 	outputSchema   *jsonschema.Schema
 	hooks          []hook.Hook
 	tools          []tools.Tool
-	skills         []skills.Skill
-	skillToolset   *skills.Toolset
+	plugins        []plugin.Plugin
 	resolver       tools.Resolver
 	provider       model.Provider
 	promptBuilders []prompt.Builder
@@ -63,22 +62,18 @@ func NewAgent(name string, opts ...AgentOption) (Agent, error) {
 	if a.provider == nil {
 		return nil, ErrModelProviderRequired
 	}
-	if err := a.configureSkills(); err != nil {
+	if err := a.configurePlugins(); err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func (a *llmAgent) configureSkills() error {
-	a.skillToolset = nil
-	if len(a.skills) == 0 {
-		return nil
-	}
-	toolset, err := skills.NewToolset(a.skills)
+func (a *llmAgent) configurePlugins() error {
+	compiled, err := plugin.Compile(a.plugins)
 	if err != nil {
 		return err
 	}
-	a.skillToolset = toolset
+	a.plugins = compiled
 	return nil
 }
 
@@ -99,39 +94,52 @@ func (a *llmAgent) Run(ctx context.Context, input <-chan event.Input) (<-chan ev
 	sess := session.Ensure(ctx)
 	ctx = session.NewContext(ctx, sess)
 	ctx = NewContext(ctx, newRunningAgent(ctx, a))
-	allTools, err := a.resolveTools(ctx)
+
+	runPlugins, err := plugin.StartRun(ctx, a.plugins)
 	if err != nil {
 		return nil, err
 	}
-	var skillRuntime *skills.Runtime
-	if a.skillToolset != nil {
-		skillRuntime = a.skillToolset.NewRuntime()
-		allTools = append(allTools, skillRuntime.Tools()...)
+	resolver := plugin.CollectResolver(a.resolver, runPlugins)
+	pluginTools := plugin.CollectTools(runPlugins)
+	allTools, err := resolveInitialTools(ctx, a.tools, resolver, pluginTools)
+	if err != nil {
+		return nil, err
 	}
+
 	output := make(chan event.Output, 64)
 	l := &agentLoop{
-		agent:        a,
-		ctx:          ctx,
-		output:       output,
-		allTools:     allTools,
-		skillRuntime: skillRuntime,
-		sess:         sess,
-		inputs:       newInputQueue(ctx, input),
+		agent:       a,
+		ctx:         ctx,
+		output:      output,
+		plugins:     runPlugins,
+		pluginTools: pluginTools,
+		resolver:    resolver,
+		hooks:       plugin.CollectHooks(a.hooks, runPlugins),
+		policy:      plugin.CollectPolicy(a.policy, runPlugins),
+		allTools:    allTools,
+		sess:        sess,
+		inputs:      newInputQueue(ctx, input),
 	}
 	go l.run()
 	return output, nil
 }
 
-func (a *llmAgent) resolveTools(ctx context.Context) ([]tools.Tool, error) {
-	allTools := make([]tools.Tool, 0, len(a.tools))
-	allTools = append(allTools, a.tools...)
-	if a.resolver != nil {
-		resolved, err := a.resolver.List(ctx)
+func resolveInitialTools(
+	ctx context.Context,
+	baseTools []tools.Tool,
+	resolver tools.Resolver,
+	pluginTools []tools.Tool,
+) ([]tools.Tool, error) {
+	allTools := make([]tools.Tool, 0, len(baseTools)+len(pluginTools))
+	allTools = append(allTools, baseTools...)
+	if resolver != nil {
+		resolved, err := resolver.List(ctx)
 		if err != nil {
 			return nil, err
 		}
 		allTools = append(allTools, resolved...)
 	}
+	allTools = append(allTools, pluginTools...)
 	return allTools, nil
 }
 
@@ -139,7 +147,7 @@ func (a *llmAgent) clone() *llmAgent {
 	fork := *a
 	fork.hooks = slices.Clone(a.hooks)
 	fork.tools = slices.Clone(a.tools)
-	fork.skills = slices.Clone(a.skills)
+	fork.plugins = slices.Clone(a.plugins)
 	fork.promptBuilders = slices.Clone(a.promptBuilders)
 	return &fork
 }

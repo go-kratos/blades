@@ -1,0 +1,365 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/go-kratos/blades/hook"
+	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/policy"
+	"github.com/go-kratos/blades/prompt"
+	"github.com/go-kratos/blades/tools"
+)
+
+// ErrEmptyPluginName is returned when a registered plugin has a blank Name().
+var ErrEmptyPluginName = errors.New("plugin: name must not be empty")
+
+// Compile merges compatible same-named plugins, rejects duplicate non-mergeable
+// names, and validates every configured plugin at agent construction / fork time.
+func Compile(plugins []Plugin) ([]Plugin, error) {
+	if len(plugins) == 0 {
+		return nil, nil
+	}
+	compiled := make([]Plugin, 0, len(plugins))
+	indexByName := make(map[string]int, len(plugins))
+
+	for _, p := range plugins {
+		if p == nil {
+			continue
+		}
+		name := strings.TrimSpace(p.Name())
+		if name == "" {
+			return nil, ErrEmptyPluginName
+		}
+		if idx, exists := indexByName[name]; exists {
+			merger, ok := compiled[idx].(Merger)
+			if !ok {
+				return nil, fmt.Errorf("plugin: duplicate plugin %q", name)
+			}
+			merged, err := merger.Merge(p)
+			if err != nil {
+				return nil, err
+			}
+			compiled[idx] = merged
+			continue
+		}
+		indexByName[name] = len(compiled)
+		compiled = append(compiled, p)
+	}
+
+	for _, p := range compiled {
+		if v, ok := p.(Validator); ok {
+			if err := v.Validate(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return compiled, nil
+}
+
+// StartRun creates isolated per-run plugin instances for plugins implementing Runner.
+func StartRun(ctx context.Context, plugins []Plugin) ([]Plugin, error) {
+	if len(plugins) == 0 {
+		return nil, nil
+	}
+	active := make([]Plugin, len(plugins))
+	for i, p := range plugins {
+		if r, ok := p.(Runner); ok {
+			instance, err := r.NewRun(ctx)
+			if err != nil {
+				return nil, err
+			}
+			active[i] = instance
+		} else {
+			active[i] = p
+		}
+	}
+	return active, nil
+}
+
+// CollectPrompts gathers non-nil prompt builders contributed by plugins in order.
+func CollectPrompts(plugins []Plugin) []prompt.Builder {
+	var builders []prompt.Builder
+	for _, p := range plugins {
+		if pp, ok := p.(PromptProvider); ok {
+			if b := pp.Prompt(); b != nil {
+				builders = append(builders, b)
+			}
+		}
+	}
+	return builders
+}
+
+// CollectTools gathers plugin-owned tools, defaulting empty Schedule.Scope on
+// ScheduledTools to the owning plugin's Name().
+func CollectTools(plugins []Plugin) []tools.Tool {
+	var out []tools.Tool
+	for _, p := range plugins {
+		tp, ok := p.(ToolProvider)
+		if !ok {
+			continue
+		}
+		scope := p.Name()
+		for _, t := range tp.Tools() {
+			if t == nil {
+				continue
+			}
+			out = append(out, tools.DefaultScheduleScope(t, scope))
+		}
+	}
+	return out
+}
+
+// CollectResolver chains the agent's base resolver with any plugin resolvers,
+// scoping scheduled plugin tools to their owning plugin's Name().
+func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
+	var resolvers []tools.Resolver
+	if base != nil {
+		resolvers = append(resolvers, base)
+	}
+	for _, p := range plugins {
+		rp, ok := p.(ResolverProvider)
+		if !ok {
+			continue
+		}
+		if r := rp.Resolver(); r != nil {
+			resolvers = append(resolvers, scopeResolver(r, p.Name()))
+		}
+	}
+	return ChainResolvers(resolvers...)
+}
+
+// CollectPolicy chains plugin policies ahead of the agent's own policy.
+func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
+	var policies []policy.Policy
+	for _, p := range plugins {
+		if pp, ok := p.(PolicyProvider); ok {
+			if pol := pp.Policy(); pol != nil {
+				policies = append(policies, pol)
+			}
+		}
+	}
+	if agentPolicy != nil {
+		policies = append(policies, agentPolicy)
+	}
+	switch len(policies) {
+	case 0:
+		return nil
+	case 1:
+		return policies[0]
+	default:
+		return policy.Chain(policies...)
+	}
+}
+
+// CollectHooks returns plugin hooks followed by agent hooks so user-supplied
+// observer/rewrite hooks see plugin mutations cleanly.
+func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
+	var hooks []hook.Hook
+	for _, p := range plugins {
+		if hp, ok := p.(HookProvider); ok {
+			if h := hp.Hook(); h != nil {
+				hooks = append(hooks, h)
+			}
+		}
+	}
+	for _, h := range agentHooks {
+		if h != nil {
+			hooks = append(hooks, h)
+		}
+	}
+	return hooks
+}
+
+// PlanTurn runs all TurnPlanner plugins sequentially, composing visible tools,
+// turn-scoped resolvers, and inline ToolAnchors.
+func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnPlan, error) {
+	cur := TurnContext{
+		Messages: initial.Messages,
+		Tools:    initial.Tools,
+		Resolver: initial.Resolver,
+	}
+	var (
+		anchors []model.ToolAnchor
+		notice  string
+	)
+	for _, p := range plugins {
+		tp, ok := p.(TurnPlanner)
+		if !ok {
+			continue
+		}
+		plan, err := tp.PlanTurn(ctx, cur)
+		if err != nil {
+			return TurnPlan{}, err
+		}
+		cur.Tools = plan.Tools
+		cur.Resolver = plan.Resolver
+		if len(plan.Anchors.Anchors) > 0 {
+			anchors = append(anchors, plan.Anchors.Anchors...)
+		}
+		if notice == "" && plan.Anchors.Notice != "" {
+			notice = plan.Anchors.Notice
+		}
+	}
+	return TurnPlan{
+		Tools:    cur.Tools,
+		Resolver: cur.Resolver,
+		Anchors: model.ToolAnchors{
+			Anchors: anchors,
+			Notice:  notice,
+		},
+	}, nil
+}
+
+// ChainResolvers combines zero or more tools.Resolvers in order. If any child
+// implements tools.DynamicResolver, the returned resolver also implements
+// tools.DynamicResolver. When a resolver returns tools.ErrResolveFeedback,
+// later resolvers still get a chance to resolve the tool before the feedback
+// error is surfaced.
+func ChainResolvers(resolvers ...tools.Resolver) tools.Resolver {
+	nonNil := make([]tools.Resolver, 0, len(resolvers))
+	hasDynamic := false
+	for _, r := range resolvers {
+		if r == nil {
+			continue
+		}
+		if _, ok := r.(tools.DynamicResolver); ok {
+			hasDynamic = true
+		}
+		nonNil = append(nonNil, r)
+	}
+	switch len(nonNil) {
+	case 0:
+		return nil
+	case 1:
+		return nonNil[0]
+	}
+	base := chainedResolver{resolvers: nonNil}
+	if hasDynamic {
+		return dynamicChainedResolver{chainedResolver: base}
+	}
+	return base
+}
+
+type chainedResolver struct {
+	resolvers []tools.Resolver
+}
+
+func (c chainedResolver) List(ctx context.Context) ([]tools.Tool, error) {
+	var out []tools.Tool
+	for _, r := range c.resolvers {
+		ts, err := r.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ts...)
+	}
+	return out, nil
+}
+
+func (c chainedResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
+	var firstFeedback error
+	for _, r := range c.resolvers {
+		t, err := r.Resolve(ctx, name)
+		if err != nil {
+			if _, ok := tools.IsResolveFeedback(err); ok {
+				if firstFeedback == nil {
+					firstFeedback = err
+				}
+				continue
+			}
+			return nil, err
+		}
+		if t != nil {
+			return t, nil
+		}
+	}
+	if firstFeedback != nil {
+		return nil, firstFeedback
+	}
+	return nil, nil
+}
+
+type dynamicChainedResolver struct {
+	chainedResolver
+}
+
+func (c dynamicChainedResolver) ListTurn(ctx context.Context) ([]tools.Tool, error) {
+	var out []tools.Tool
+	for _, r := range c.resolvers {
+		var (
+			ts  []tools.Tool
+			err error
+		)
+		if dyn, ok := r.(tools.DynamicResolver); ok {
+			ts, err = dyn.ListTurn(ctx)
+		} else {
+			ts, err = r.List(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ts...)
+	}
+	return out, nil
+}
+
+type scopedResolver struct {
+	inner tools.Resolver
+	scope string
+}
+
+type dynamicScopedResolver struct {
+	scopedResolver
+	dynamic tools.DynamicResolver
+}
+
+func scopeResolver(r tools.Resolver, scope string) tools.Resolver {
+	if r == nil || scope == "" {
+		return r
+	}
+	base := scopedResolver{inner: r, scope: scope}
+	if dyn, ok := r.(tools.DynamicResolver); ok {
+		return dynamicScopedResolver{scopedResolver: base, dynamic: dyn}
+	}
+	return base
+}
+
+func (r scopedResolver) List(ctx context.Context) ([]tools.Tool, error) {
+	ts, err := r.inner.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return scopeTools(ts, r.scope), nil
+}
+
+func (r scopedResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
+	t, err := r.inner.Resolve(ctx, name)
+	if err != nil || t == nil {
+		return t, err
+	}
+	return tools.DefaultScheduleScope(t, r.scope), nil
+}
+
+func (r dynamicScopedResolver) ListTurn(ctx context.Context) ([]tools.Tool, error) {
+	ts, err := r.dynamic.ListTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return scopeTools(ts, r.scope), nil
+}
+
+func scopeTools(ts []tools.Tool, scope string) []tools.Tool {
+	if len(ts) == 0 {
+		return ts
+	}
+	out := make([]tools.Tool, 0, len(ts))
+	for _, t := range ts {
+		if t != nil {
+			out = append(out, tools.DefaultScheduleScope(t, scope))
+		}
+	}
+	return out
+}

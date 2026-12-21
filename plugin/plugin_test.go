@@ -1,0 +1,180 @@
+package plugin_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/go-kratos/blades/hook"
+	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
+	"github.com/go-kratos/blades/policy"
+	"github.com/go-kratos/blades/prompt"
+	"github.com/go-kratos/blades/tools"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type stubTool struct {
+	name string
+}
+
+func (t stubTool) Spec() tools.ToolSpec {
+	return tools.ToolSpec{Name: t.name}
+}
+
+func (t stubTool) Handle(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
+	return tools.TextResult(t.name), nil
+}
+
+type mergeablePlugin struct {
+	plugin.Base
+	items []string
+}
+
+func (p mergeablePlugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
+	o, ok := other.(mergeablePlugin)
+	if !ok {
+		return nil, errors.New("incompatible plugin")
+	}
+	merged := append([]string(nil), p.items...)
+	merged = append(merged, o.items...)
+	return mergeablePlugin{Base: p.Base, items: merged}, nil
+}
+
+type feedbackResolver struct {
+	feedbackMsg string
+	tools       map[string]tools.Tool
+}
+
+func (r feedbackResolver) List(_ context.Context) ([]tools.Tool, error) {
+	var out []tools.Tool
+	for _, t := range r.tools {
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (r feedbackResolver) Resolve(_ context.Context, name string) (tools.Tool, error) {
+	if t, ok := r.tools[name]; ok {
+		return t, nil
+	}
+	if r.feedbackMsg != "" {
+		return nil, &tools.ErrResolveFeedback{Message: r.feedbackMsg}
+	}
+	return nil, nil
+}
+
+func TestCompileMergesAndValidatesPlugins(t *testing.T) {
+	t.Parallel()
+
+	_, err := plugin.Compile([]plugin.Plugin{plugin.New("  ")})
+	assert.ErrorIs(t, err, plugin.ErrEmptyPluginName)
+
+	_, err = plugin.Compile([]plugin.Plugin{plugin.New("dup"), plugin.New("dup")})
+	assert.ErrorContains(t, err, `duplicate plugin "dup"`)
+
+	_, err = plugin.Compile([]plugin.Plugin{
+		plugin.New("bad", plugin.WithValidator(func() error { return errors.New("boom") })),
+	})
+	assert.ErrorContains(t, err, "boom")
+
+	compiled, err := plugin.Compile([]plugin.Plugin{
+		mergeablePlugin{Base: plugin.NewBase("m"), items: []string{"a"}},
+		mergeablePlugin{Base: plugin.NewBase("m"), items: []string{"b"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, compiled, 1)
+	assert.Equal(t, []string{"a", "b"}, compiled[0].(mergeablePlugin).items)
+}
+
+func TestDeclarativePluginAndComposition(t *testing.T) {
+	t.Parallel()
+
+	var hookOrder []string
+	h1 := recordHook{label: "p1", log: &hookOrder}
+	h2 := recordHook{label: "agent", log: &hookOrder}
+
+	p := plugin.New(
+		"fs",
+		plugin.WithInstruction("Use workspace-relative paths."),
+		plugin.WithTools(
+			stubTool{name: "read_file"},
+			tools.SerializeBy(stubTool{name: "write_file"}, "path"),
+		),
+		plugin.WithPolicy(policy.AllowAll()),
+		plugin.WithHook(h1),
+		plugin.WithTurnPlannerFunc(func(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
+			return plugin.TurnPlan{
+				Tools:    turn.Tools,
+				Resolver: turn.Resolver,
+				Anchors: model.ToolAnchors{
+					Anchors: []model.ToolAnchor{{AfterToolCallID: "call_1", ToolNames: []string{"write_file"}}},
+				},
+			}, nil
+		}),
+	)
+
+	prompts := plugin.CollectPrompts([]plugin.Plugin{p})
+	require.Len(t, prompts, 1)
+	parts, err := prompts[0].Build(context.Background())
+	require.NoError(t, err)
+	text, err := prompt.JoinText(parts)
+	require.NoError(t, err)
+	assert.Equal(t, "Use workspace-relative paths.", text)
+
+	collectedTools := plugin.CollectTools([]plugin.Plugin{p})
+	require.Len(t, collectedTools, 2)
+	st, ok := collectedTools[1].(tools.ScheduledTool)
+	require.True(t, ok)
+	assert.Equal(t, "fs", st.Schedule().Scope)
+
+	hooks := plugin.CollectHooks([]hook.Hook{h2}, []plugin.Plugin{p})
+	for _, h := range hooks {
+		require.NoError(t, h.BeforeTurn(context.Background(), &hook.Turn{Turn: 1}))
+	}
+	assert.Equal(t, []string{"p1", "agent"}, hookOrder)
+
+	plan, err := plugin.PlanTurn(context.Background(), []plugin.Plugin{p}, plugin.TurnContext{Tools: collectedTools})
+	require.NoError(t, err)
+	require.Len(t, plan.Anchors.Anchors, 1)
+	assert.Equal(t, "call_1", plan.Anchors.Anchors[0].AfterToolCallID)
+}
+
+func TestChainResolversFeedbackFallback(t *testing.T) {
+	t.Parallel()
+
+	r1 := feedbackResolver{
+		feedbackMsg: "activate first",
+		tools:       map[string]tools.Tool{},
+	}
+	r2 := feedbackResolver{
+		tools: map[string]tools.Tool{"real_tool": stubTool{name: "real_tool"}},
+	}
+	chained := plugin.ChainResolvers(r1, r2)
+
+	// Later resolver still wins even if r1 returned ErrResolveFeedback.
+	found, err := chained.Resolve(context.Background(), "real_tool")
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, "real_tool", found.Spec().Name)
+
+	// If no later resolver owns the tool, r1's ErrResolveFeedback surfaces.
+	missing, err := chained.Resolve(context.Background(), "unactivated_tool")
+	assert.Nil(t, missing)
+	fb, ok := tools.IsResolveFeedback(err)
+	require.True(t, ok)
+	assert.Equal(t, "activate first", fb.Message)
+}
+
+type recordHook struct {
+	hook.Noop
+	label string
+	log   *[]string
+}
+
+func (h recordHook) BeforeTurn(_ context.Context, _ *hook.Turn) error {
+	*h.log = append(*h.log, h.label)
+	return nil
+}

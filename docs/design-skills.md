@@ -40,7 +40,8 @@ The Blades Agent Loop already appends tool calls and tool results to the session
 - `skills.New`: creates an in-memory Skill.
 - `skills.NewFromDir`: loads Skills from a local directory.
 - `skills.NewFromEmbed`: loads Skills from an `fs.FS`.
-- `blades.WithSkills`: attaches Skills to an Agent.
+- `skills.NewPlugin`: packages Skills as a modular `plugin.Plugin` (for `blades.WithPlugins`).
+- `blades.WithSkills`: convenience shorthand for `blades.WithPlugins(skills.NewPlugin(...))`.
 - `list_skills`: returns the catalog available to the current Agent.
 - `load_skill`: returns one Skill's complete instructions, metadata, and resource index.
 - `load_skill_resource`: reads an additional resource by path.

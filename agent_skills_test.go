@@ -3,12 +3,13 @@ package blades
 import (
 	"testing"
 
+	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/skills"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestForkRebuildsSkillToolset(t *testing.T) {
+func TestForkMergesSkillsPlugins(t *testing.T) {
 	t.Parallel()
 
 	first, err := skills.New(
@@ -26,17 +27,20 @@ func TestForkRebuildsSkillToolset(t *testing.T) {
 
 	base, err := NewAgent("base", WithModel(testProvider{name: "test"}), WithSkills(first))
 	require.NoError(t, err)
-	forked, err := Fork(base, WithSkills(second))
+	forked, err := Fork(base, WithPlugins(skills.NewPlugin(second)))
 	require.NoError(t, err)
 
 	fork := forked.(*llmAgent)
-	require.NotNil(t, fork.skillToolset)
-	assert.Contains(t, fork.skillToolset.Instruction(), "first-skill")
-	assert.Contains(t, fork.skillToolset.Instruction(), "second-skill")
-	assert.Len(t, fork.skillToolset.Tools(), 3)
+	require.Len(t, fork.plugins, 1)
+	skillsPlugin, ok := fork.plugins[0].(*skills.Plugin)
+	require.True(t, ok)
+	require.NotNil(t, skillsPlugin.Toolset())
+	assert.Contains(t, skillsPlugin.Toolset().Instruction(), "first-skill")
+	assert.Contains(t, skillsPlugin.Toolset().Instruction(), "second-skill")
+	assert.Len(t, skillsPlugin.Toolset().Tools(), 3)
 }
 
-func TestNewAgentRejectsInvalidSkill(t *testing.T) {
+func TestNewAgentRejectsInvalidSkillPlugin(t *testing.T) {
 	t.Parallel()
 
 	invalid := skills.Definition{
@@ -44,4 +48,15 @@ func TestNewAgentRejectsInvalidSkill(t *testing.T) {
 	}
 	_, err := NewAgent("agent", WithModel(testProvider{name: "test"}), WithSkills(invalid))
 	assert.ErrorContains(t, err, "lowercase kebab-case")
+}
+
+func TestNewAgentRejectsDuplicateNonMergeablePlugin(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewAgent(
+		"agent",
+		WithModel(testProvider{name: "test"}),
+		WithPlugins(plugin.New("custom"), plugin.New("custom")),
+	)
+	assert.ErrorContains(t, err, `duplicate plugin "custom"`)
 }
