@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/go-kratos/blades v0.0.0-20251104140906-5d72b556bf96
-	github.com/go-kratos/feature v0.0.0-20230724160043-79ea0633def6
+	github.com/go-kratos/feature v0.1.0
 	github.com/google/jsonschema-go v0.4.2
 )
 

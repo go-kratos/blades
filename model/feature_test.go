@@ -1,12 +1,19 @@
 package model
 
 import (
+	"flag"
 	"testing"
 
 	"github.com/go-kratos/feature"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFeatureImportDoesNotRegisterGlobalCommandLineFlag(t *testing.T) {
+	t.Parallel()
+
+	assert.Nil(t, flag.CommandLine.Lookup("feature-gates"))
+}
 
 func TestFeatureRegistryIsolationAndParsing(t *testing.T) {
 	t.Parallel()
@@ -34,6 +41,8 @@ func TestFeatureRegistryIsolationAndParsing(t *testing.T) {
 	})
 
 	assert.False(t, cacheA.Enabled())
+	assert.Equal(t, "0.7.0", cacheA.FromVersion())
+	assert.Empty(t, cacheA.ToVersion())
 	assert.False(t, inlineA.Enabled())
 	assert.False(t, cacheB.Enabled())
 

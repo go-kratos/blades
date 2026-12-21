@@ -219,7 +219,6 @@ func TestClaudeInlineToolsAndPromptCacheBreakpoints(t *testing.T) {
 		Tools:    allSpecs[:3],
 		Messages: step2Msgs,
 		Options: []model.Option{
-			model.CacheHint{Scope: model.CacheScopeMessage, TTL: time.Hour},
 			model.ToolAnchors{Anchors: []model.ToolAnchor{{AfterToolCallID: "toolu_1", ToolNames: []string{"sql_query"}}}},
 		},
 	}
@@ -302,8 +301,8 @@ func TestClaudeInlineToolsAndPromptCacheBreakpoints(t *testing.T) {
 		t.Fatalf("unexpected tool_addition block: %#v", tailSys.Content[1])
 	}
 	cc, _ := tailSys.Content[1]["cache_control"].(map[string]any)
-	if cc["type"] != "ephemeral" || cc["ttl"] != "1h" {
-		t.Fatalf("tail tool_addition cache_control = %#v, want ephemeral with 1h ttl", cc)
+	if cc["type"] != "ephemeral" {
+		t.Fatalf("tail tool_addition cache_control = %#v, want ephemeral", cc)
 	}
 
 	// 4. Verify Step 3 moves message cache_control off first tool_addition onto second tail tool_addition!
@@ -351,6 +350,95 @@ func TestClaudeMalformedFeatureGateExpressionReturnsError(t *testing.T) {
 	_, err := provider.Generate(context.Background(), &model.Request{})
 	if err == nil || !strings.Contains(err.Error(), "invalid feature gate") {
 		t.Fatalf("expected invalid feature gate error, got %v", err)
+	}
+}
+
+func TestClaudePromptCacheNormalizesBreakpointTTLOrdering(t *testing.T) {
+	t.Parallel()
+
+	srv, cap := newClaudeJSONServer(t)
+	provider := NewModel(
+		"claude-sonnet-4-6",
+		WithBaseURL(srv.URL),
+		WithAPIKey("test-key"),
+		WithFeatures(map[string]bool{
+			model.FeaturePromptCache: true,
+			model.FeatureInlineTools: true,
+		}),
+	)
+
+	allSpecs := claudeSampleSpecs()[:3]
+	msgs := []*model.Message{
+		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "analyze"}}},
+		{Role: model.RoleAssistant, Parts: []content.Part{
+			content.ToolUse{ID: "toolu_1", Name: "load_skill", Input: json.RawMessage(`{"name":"analytics"}`)},
+		}},
+		{Role: model.RoleTool, Parts: []content.Part{
+			content.ToolResult{ID: "toolu_1", Name: "load_skill", Parts: []content.Part{content.Text{Text: "loaded"}}},
+		}},
+	}
+
+	// Case 1: 1h TTL on message scope (with tail inline tool_addition) promotes preceding system and tools breakpoints to 1h.
+	reqMsg1h := &model.Request{
+		System:   "You are helpful.",
+		Tools:    allSpecs,
+		Messages: msgs,
+		Options: []model.Option{
+			model.CacheHint{Scope: model.CacheScopeSystem, TTL: 5 * time.Minute},
+			model.CacheHint{Scope: model.CacheScopeMessage, TTL: time.Hour},
+			model.ToolAnchors{Anchors: []model.ToolAnchor{{AfterToolCallID: "toolu_1", ToolNames: []string{"sql_query"}}}},
+		},
+	}
+	if _, err := provider.Generate(context.Background(), reqMsg1h); err != nil {
+		t.Fatalf("Generate reqMsg1h error: %v", err)
+	}
+
+	var wire1 struct {
+		System   []map[string]any `json:"system"`
+		Tools    []map[string]any `json:"tools"`
+		Messages []struct {
+			Role    string           `json:"role"`
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(cap.at(t, 0).Body, &wire1); err != nil {
+		t.Fatal(err)
+	}
+	sysCC, _ := wire1.System[0]["cache_control"].(map[string]any)
+	toolCC, _ := wire1.Tools[1]["cache_control"].(map[string]any)
+	msgCC, _ := wire1.Messages[3].Content[1]["cache_control"].(map[string]any)
+	if sysCC["ttl"] != "1h" || toolCC["ttl"] != "1h" || msgCC["ttl"] != "1h" {
+		t.Fatalf("expected non-increasing promoted 1h TTLs across system/tools/message, got system=%v tools=%v message=%v", sysCC, toolCC, msgCC)
+	}
+
+	// Case 2: 1h TTL on system scope and 5m on message scope preserves 1h >= 5m >= 5m without over-promoting message.
+	reqSys1h := &model.Request{
+		System:   "You are helpful.",
+		Tools:    allSpecs[:2],
+		Messages: msgs[:1],
+		Options: []model.Option{
+			model.CacheHint{Scope: model.CacheScopeSystem, TTL: time.Hour},
+			model.CacheHint{Scope: model.CacheScopeMessage, TTL: 5 * time.Minute},
+		},
+	}
+	if _, err := provider.Generate(context.Background(), reqSys1h); err != nil {
+		t.Fatalf("Generate reqSys1h error: %v", err)
+	}
+	var wire2 struct {
+		System   []map[string]any `json:"system"`
+		Tools    []map[string]any `json:"tools"`
+		Messages []struct {
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(cap.at(t, 1).Body, &wire2); err != nil {
+		t.Fatal(err)
+	}
+	sysCC2, _ := wire2.System[0]["cache_control"].(map[string]any)
+	toolCC2, _ := wire2.Tools[1]["cache_control"].(map[string]any)
+	msgCC2, _ := wire2.Messages[0].Content[0]["cache_control"].(map[string]any)
+	if sysCC2["ttl"] != "1h" || toolCC2["ttl"] != nil || msgCC2["ttl"] != "5m" {
+		t.Fatalf("expected system=1h, tools=default(5m), message=5m; got system=%v tools=%v message=%v", sysCC2, toolCC2, msgCC2)
 	}
 }
 

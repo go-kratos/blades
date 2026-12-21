@@ -332,6 +332,10 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 		mergedOpts = model.MergeOptions(m.config.ModelOptions, req.Options)
 	}
 	cachingEnabled := m.promptCacheEnabled()
+	var cacheBreakpoints claudeCacheBreakpoints
+	if cachingEnabled {
+		cacheBreakpoints = resolveClaudeCacheBreakpoints(mergedOpts)
+	}
 
 	var callOpts []sdkoption.RequestOption
 	if req != nil {
@@ -371,10 +375,9 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 			if anchors := byMsgIndex[idx]; len(anchors) > 0 {
 				var tailCache *inlineEphemeralCacheControl
 				if idx == lastMsgIdx && cachingEnabled {
-					cc := cacheControlForScope(mergedOpts, model.CacheScopeMessage)
 					tailCache = &inlineEphemeralCacheControl{
 						Type: "ephemeral",
-						TTL:  string(cc.TTL),
+						TTL:  string(cacheBreakpoints.message.TTL),
 					}
 				}
 				inlineMsg, err := buildInlineToolAdditionMessage(anchors, notice, tailCache)
@@ -394,7 +397,7 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 	}
 	applyModelOptions(params, mergedOpts)
 	if cachingEnabled {
-		applyEphemeralCacheWithOptions(params, mergedOpts)
+		applyEphemeralCacheWithBreakpoints(params, cacheBreakpoints)
 	}
 	return params, callOpts, nil
 }
@@ -529,44 +532,78 @@ func applyModelOptions(params *anthropic.MessageNewParams, opts []model.Option) 
 // applyEphemeralCache stamps an ephemeral cache_control breakpoint on the last
 // block of each cacheable section: system, tools, and messages.
 func applyEphemeralCache(params *anthropic.MessageNewParams) {
-	applyEphemeralCacheWithOptions(params, nil)
+	applyEphemeralCacheWithBreakpoints(params, resolveClaudeCacheBreakpoints(nil))
 }
 
-func applyEphemeralCacheWithOptions(params *anthropic.MessageNewParams, opts []model.Option) {
+type claudeCacheBreakpoints struct {
+	system  anthropic.CacheControlEphemeralParam
+	tools   anthropic.CacheControlEphemeralParam
+	message anthropic.CacheControlEphemeralParam
+}
+
+func applyEphemeralCacheWithBreakpoints(params *anthropic.MessageNewParams, bp claudeCacheBreakpoints) {
 	if len(params.System) > 0 {
-		params.System[len(params.System)-1].CacheControl = cacheControlForScope(opts, model.CacheScopeSystem)
+		params.System[len(params.System)-1].CacheControl = bp.system
 	}
 	if len(params.Tools) > 0 {
 		if cc := params.Tools[len(params.Tools)-1].GetCacheControl(); cc != nil {
-			*cc = cacheControlForScope(opts, model.CacheScopeTool)
+			*cc = bp.tools
 		}
 	}
 	if len(params.Messages) > 0 {
 		last := &params.Messages[len(params.Messages)-1]
 		if len(last.Content) > 0 {
 			if cc := last.Content[len(last.Content)-1].GetCacheControl(); cc != nil {
-				*cc = cacheControlForScope(opts, model.CacheScopeMessage)
+				*cc = bp.message
 			}
 		}
 	}
 }
 
-func cacheControlForScope(opts []model.Option, scope model.CacheScope) anthropic.CacheControlEphemeralParam {
+// resolveClaudeCacheBreakpoints computes the ephemeral cache_control parameters
+// for system, tools, and messages while enforcing Anthropic's monotonically
+// non-increasing TTL invariant (system >= tools >= message, where 1h > 5m).
+func resolveClaudeCacheBreakpoints(opts []model.Option) claudeCacheBreakpoints {
+	bp := claudeCacheBreakpoints{
+		system:  rawCacheControlForScope(opts, model.CacheScopeSystem),
+		tools:   rawCacheControlForScope(opts, model.CacheScopeTool),
+		message: rawCacheControlForScope(opts, model.CacheScopeMessage),
+	}
+	if bp.message.TTL == anthropic.CacheControlEphemeralTTLTTL1h {
+		bp.tools.TTL = anthropic.CacheControlEphemeralTTLTTL1h
+	}
+	if bp.tools.TTL == anthropic.CacheControlEphemeralTTLTTL1h {
+		bp.system.TTL = anthropic.CacheControlEphemeralTTLTTL1h
+	}
+	return bp
+}
+
+func rawCacheControlForScope(opts []model.Option, scope model.CacheScope) anthropic.CacheControlEphemeralParam {
 	cc := anthropic.NewCacheControlEphemeralParam()
-	for _, opt := range opts {
-		ch, ok := opt.(model.CacheHint)
+	var fallback *model.CacheHint
+	for i := range opts {
+		ch, ok := opts[i].(model.CacheHint)
 		if !ok || ch.TTL <= 0 {
 			continue
 		}
-		if ch.Scope != "" && ch.Scope != scope {
-			continue
+		if ch.Scope == scope {
+			cc.TTL = mapClaudeCacheTTL(ch.TTL)
+			return cc
 		}
-		if ch.TTL >= time.Hour {
-			cc.TTL = anthropic.CacheControlEphemeralTTLTTL1h
-		} else {
-			cc.TTL = anthropic.CacheControlEphemeralTTLTTL5m
+		if ch.Scope == "" && fallback == nil {
+			chCopy := ch
+			fallback = &chCopy
 		}
-		break
+	}
+	if fallback != nil {
+		cc.TTL = mapClaudeCacheTTL(fallback.TTL)
 	}
 	return cc
+}
+
+func mapClaudeCacheTTL(ttl time.Duration) anthropic.CacheControlEphemeralTTL {
+	if ttl >= time.Hour {
+		return anthropic.CacheControlEphemeralTTLTTL1h
+	}
+	return anthropic.CacheControlEphemeralTTLTTL5m
 }
