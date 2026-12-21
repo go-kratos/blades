@@ -65,7 +65,7 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 		return nil, plugin.TurnPlan{}, err
 	}
 
-	preMsgs, err := plugin.InjectFirstUserPrompts(ctx, b.plugins, msgs)
+	preMsgs, err := plugin.InjectContext(ctx, b.plugins, msgs)
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
 	}
@@ -101,7 +101,7 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 	finalMsgs := preMsgs
 	finalPlan := prePlan
 	if compacted {
-		finalMsgs, err = plugin.InjectFirstUserPrompts(ctx, b.plugins, compactedMsgs)
+		finalMsgs, err = plugin.InjectContext(ctx, b.plugins, compactedMsgs)
 		if err != nil {
 			return nil, plugin.TurnPlan{}, err
 		}

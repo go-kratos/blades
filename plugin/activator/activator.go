@@ -148,16 +148,16 @@ type compiledEntry struct {
 }
 
 var (
-	_ plugin.Plugin                  = (*Plugin)(nil)
-	_ plugin.Validator               = (*Plugin)(nil)
-	_ plugin.Merger                  = (*Plugin)(nil)
-	_ plugin.Runner                  = (*Plugin)(nil)
-	_ plugin.PromptProvider          = (*Plugin)(nil)
-	_ plugin.FirstUserPromptProvider = (*Plugin)(nil)
-	_ plugin.ToolProvider            = (*Plugin)(nil)
-	_ plugin.PolicyProvider          = (*Plugin)(nil)
-	_ plugin.HookProvider            = (*Plugin)(nil)
-	_ plugin.TurnPlanner             = (*Plugin)(nil)
+	_ plugin.Plugin          = (*Plugin)(nil)
+	_ plugin.Validator       = (*Plugin)(nil)
+	_ plugin.Merger          = (*Plugin)(nil)
+	_ plugin.Runner          = (*Plugin)(nil)
+	_ plugin.PromptProvider  = (*Plugin)(nil)
+	_ plugin.ContextProvider = (*Plugin)(nil)
+	_ plugin.ToolProvider    = (*Plugin)(nil)
+	_ plugin.PolicyProvider  = (*Plugin)(nil)
+	_ plugin.HookProvider    = (*Plugin)(nil)
+	_ plugin.TurnPlanner     = (*Plugin)(nil)
 )
 
 // NewPlugin creates an on-demand activator plugin with optional customization.
@@ -429,13 +429,11 @@ func (p *Plugin) Prompt() prompt.Builder {
 	return prompt.Text(p.instruction)
 }
 
-// FirstUserPrompt returns the <available_tools> discovery catalog prepended to
-// the first user message so per-conversation catalogs never churn Request.System.
-func (p *Plugin) FirstUserPrompt() prompt.Builder {
-	if p.catalogXML == "" {
-		return nil
-	}
-	return prompt.Text(p.catalogXML)
+// ContextInjector returns a FirstUserText ContextInjector prepending the
+// <available_tools> discovery catalog onto the first user message so
+// per-conversation catalogs never churn Request.System.
+func (p *Plugin) ContextInjector() plugin.ContextInjector {
+	return plugin.FirstUserText(p.catalogXML)
 }
 
 // Tools returns activate_tools followed by all managed on-demand tools (which

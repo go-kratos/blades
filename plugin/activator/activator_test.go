@@ -57,10 +57,11 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	assert.Contains(t, sysText, "Use activate_tools to enable relevant toolkits")
 	assert.NotContains(t, sysText, `<available_tools description=`)
 
-	userParts, err := p.FirstUserPrompt().Build(context.Background())
+	injected, err := p.ContextInjector().InjectContext(context.Background(), []*model.Message{
+		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
+	})
 	require.NoError(t, err)
-	userText, err := prompt.JoinText(userParts)
-	require.NoError(t, err)
+	userText := injected[0].Parts[0].(content.Text).Text
 	assert.Contains(t, userText, `<available_tools`)
 	assert.Contains(t, userText, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</tool>`)
 	assert.NotContains(t, userText, "&#39;")
@@ -179,11 +180,11 @@ func TestActivatorCustomPluginAndToolNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, sysText, "Use activateTools to enable relevant toolkits")
 
-	userParts, err := p.FirstUserPrompt().Build(context.Background())
+	injected, err := p.ContextInjector().InjectContext(context.Background(), []*model.Message{
+		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
+	})
 	require.NoError(t, err)
-	userText, err := prompt.JoinText(userParts)
-	require.NoError(t, err)
-	assert.Contains(t, userText, "Call activateTools to enable them when needed.")
+	assert.Contains(t, injected[0].Parts[0].(content.Text).Text, "Call activateTools to enable them when needed.")
 
 	plan, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: p.Tools()})
 	require.NoError(t, err)

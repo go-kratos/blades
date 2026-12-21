@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/go-kratos/blades/content"
@@ -208,71 +207,6 @@ func buildPluginInstructions(ctx context.Context, p Plugin) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(text), nil
-}
-
-// InjectFirstUserPrompts prepends any FirstUserPromptProvider sections from
-// plugins onto a shallow copy of the first model.RoleUser message in messages
-// (never mutating stored session messages).
-func InjectFirstUserPrompts(ctx context.Context, plugins []Plugin, messages []*model.Message) ([]*model.Message, error) {
-	prefix, err := buildFirstUserPrefix(ctx, plugins)
-	if err != nil || prefix == "" {
-		return messages, err
-	}
-	firstIdx := firstUserMessageIndex(messages)
-	if firstIdx < 0 {
-		return messages, nil
-	}
-	cloned := slices.Clone(messages)
-	updated := *messages[firstIdx]
-	updated.Parts = prependTextPart(messages[firstIdx].Parts, prefix)
-	cloned[firstIdx] = &updated
-	return cloned, nil
-}
-
-func buildFirstUserPrefix(ctx context.Context, plugins []Plugin) (string, error) {
-	var parts []content.Part
-	for _, p := range plugins {
-		fp, ok := p.(FirstUserPromptProvider)
-		if !ok || fp.FirstUserPrompt() == nil {
-			continue
-		}
-		built, err := fp.FirstUserPrompt().Build(ctx)
-		if err != nil {
-			return "", err
-		}
-		parts = append(parts, built...)
-	}
-	if len(parts) == 0 {
-		return "", nil
-	}
-	return prompt.JoinText(parts)
-}
-
-func firstUserMessageIndex(messages []*model.Message) int {
-	for i, msg := range messages {
-		if msg != nil && msg.Role == model.RoleUser {
-			return i
-		}
-	}
-	return -1
-}
-
-func prependTextPart(parts []content.Part, prefix string) []content.Part {
-	if len(parts) > 0 {
-		if first, ok := parts[0].(content.Text); ok {
-			out := slices.Clone(parts)
-			if first.Text == "" {
-				out[0] = content.Text{Text: prefix}
-				return out
-			}
-			out[0] = content.Text{Text: prefix + "\n\n" + first.Text}
-			return out
-		}
-	}
-	out := make([]content.Part, 0, 1+len(parts))
-	out = append(out, content.Text{Text: prefix})
-	out = append(out, parts...)
-	return out
 }
 
 // CollectTools gathers plugin-owned tools, defaulting empty Schedule.Scope on

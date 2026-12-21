@@ -99,7 +99,7 @@ func TestDeclarativePluginAndComposition(t *testing.T) {
 	p := plugin.New(
 		"fs",
 		plugin.WithInstruction("Use workspace-relative paths."),
-		plugin.WithFirstUserInstruction("<workspace>/repo</workspace>"),
+		plugin.WithContextInjector(plugin.FirstUserText("<workspace>/repo</workspace>")),
 		plugin.WithTools(
 			stubTool{name: "read_file"},
 			tools.SerializeBy(stubTool{name: "write_file"}, "path"),
@@ -116,7 +116,11 @@ func TestDeclarativePluginAndComposition(t *testing.T) {
 			}, nil
 		}),
 	)
-	descOnly := plugin.New("linear", plugin.WithDescription("Linear connector with 8 tools"))
+	descOnly := plugin.New(
+		"linear",
+		plugin.WithDescription("Linear connector with 8 tools"),
+		plugin.WithContextInjector(plugin.FirstUserText("<linear_org>kratos</linear_org>")),
+	)
 
 	xmlSystem, err := plugin.FormatSystemPromptXML(context.Background(), []plugin.Plugin{p, descOnly})
 	require.NoError(t, err)
@@ -127,11 +131,11 @@ func TestDeclarativePluginAndComposition(t *testing.T) {
 <tool name="linear">Linear connector with 8 tools</tool>
 </tools>`, xmlSystem)
 
-	injected, err := plugin.InjectFirstUserPrompts(context.Background(), []plugin.Plugin{p}, []*model.Message{
+	injected, err := plugin.InjectContext(context.Background(), []plugin.Plugin{p, descOnly}, []*model.Message{
 		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "Fix bug"}}},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "<workspace>/repo</workspace>\n\nFix bug", injected[0].Parts[0].(content.Text).Text)
+	assert.Equal(t, "<workspace>/repo</workspace>\n\n<linear_org>kratos</linear_org>\n\nFix bug", injected[0].Parts[0].(content.Text).Text)
 
 	collectedTools := plugin.CollectTools([]plugin.Plugin{p})
 	require.Len(t, collectedTools, 2)
@@ -186,4 +190,44 @@ type recordHook struct {
 func (h recordHook) BeforeTurn(_ context.Context, _ *hook.Turn) error {
 	*h.log = append(*h.log, h.label)
 	return nil
+}
+
+func TestContextInjectorSlots(t *testing.T) {
+	t.Parallel()
+
+	orig0 := &model.Message{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "turn 1"}}}
+	orig1 := &model.Message{Role: model.RoleAssistant, Parts: []content.Part{content.Text{Text: "ack"}}}
+	orig2 := &model.Message{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "turn 2"}}}
+	orig3 := &model.Message{Role: model.RoleTool, Parts: []content.Part{content.ToolResult{ID: "c1", Name: "t"}}}
+	orig := []*model.Message{orig0, orig1, orig2, orig3}
+
+	chain := plugin.ChainContextInjectors(
+		plugin.FirstUserText("<first-1>"),
+		plugin.FirstUserText("<first-2>"),
+		plugin.EveryUserPrompt(func(_ context.Context, _ *model.Message, idx int, isLast bool) ([]content.Part, error) {
+			if isLast {
+				return []content.Part{content.Text{Text: "<every-last>"}}, nil
+			}
+			if idx == 0 {
+				return []content.Part{content.Text{Text: "<every-0>"}}, nil
+			}
+			return nil, nil
+		}),
+		plugin.LastUserText("<last-user>"),
+		plugin.TailUserText("<todo>1</todo>"),
+		plugin.TailUserText("<plan>ok</plan>"),
+	)
+
+	out, err := chain.InjectContext(context.Background(), orig)
+	require.NoError(t, err)
+	require.Len(t, out, 5) // synthetic tail RoleUser appended and shared by both TailUserText injectors
+
+	// Stored original messages remain completely untouched.
+	assert.Equal(t, "turn 1", orig0.Parts[0].(content.Text).Text)
+	assert.Equal(t, "turn 2", orig2.Parts[0].(content.Text).Text)
+
+	assert.Equal(t, "<first-1>\n\n<first-2>\n\nturn 1\n\n<every-0>", out[0].Parts[0].(content.Text).Text)
+	assert.Equal(t, "turn 2\n\n<every-last>\n\n<last-user>", out[2].Parts[0].(content.Text).Text)
+	assert.Equal(t, model.RoleUser, out[4].Role)
+	assert.Equal(t, "<todo>1</todo>\n\n<plan>ok</plan>", out[4].Parts[0].(content.Text).Text)
 }

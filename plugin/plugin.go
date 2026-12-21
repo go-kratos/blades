@@ -65,11 +65,11 @@ type PromptProvider interface {
 	Prompt() prompt.Builder
 }
 
-// FirstUserPromptProvider contributes static context prepended to the first
-// user message in the model request view (leaving Request.System and stored
-// session messages untouched, matching LobeHub's BaseFirstUserContentProvider).
-type FirstUserPromptProvider interface {
-	FirstUserPrompt() prompt.Builder
+// ContextProvider contributes a request-view message ContextInjector (such as
+// FirstUserPrompt, EveryUserPrompt, LastUserPrompt, or TailUserPrompt),
+// leaving Request.System and stored session.Session messages untouched.
+type ContextProvider interface {
+	ContextInjector() ContextInjector
 }
 
 // ToolProvider contributes plugin-owned tools to the agent's candidate tool pool.

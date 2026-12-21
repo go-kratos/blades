@@ -23,7 +23,7 @@ type declarativePlugin struct {
 	Base
 	description      string
 	prompts          []prompt.Section
-	firstUserPrompts []prompt.Section
+	contextInjectors []ContextInjector
 	tools            []tools.Tool
 	resolver         tools.Resolver
 	policies         []policy.Policy
@@ -70,21 +70,11 @@ func WithPrompt(b prompt.Builder) Option {
 	}
 }
 
-// WithFirstUserInstruction appends static context prepended to the first user message.
-func WithFirstUserInstruction(instruction string) Option {
+// WithContextInjector appends a request-view message ContextInjector (for
+// example FirstUserPrompt, EveryUserPrompt, LastUserPrompt, or TailUserPrompt).
+func WithContextInjector(inj ContextInjector) Option {
 	return func(p *declarativePlugin) {
-		if instruction != "" {
-			p.firstUserPrompts = append(p.firstUserPrompts, prompt.Text(instruction))
-		}
-	}
-}
-
-// WithFirstUserPrompt appends a prompt.Builder prepended to the first user message.
-func WithFirstUserPrompt(b prompt.Builder) Option {
-	return func(p *declarativePlugin) {
-		if b != nil {
-			p.firstUserPrompts = append(p.firstUserPrompts, b.Build)
-		}
+		p.contextInjectors = append(p.contextInjectors, inj)
 	}
 }
 
@@ -163,11 +153,8 @@ func (p *declarativePlugin) Prompt() prompt.Builder {
 	return prompt.New(p.prompts...)
 }
 
-func (p *declarativePlugin) FirstUserPrompt() prompt.Builder {
-	if len(p.firstUserPrompts) == 0 {
-		return nil
-	}
-	return prompt.New(p.firstUserPrompts...)
+func (p *declarativePlugin) ContextInjector() ContextInjector {
+	return ChainContextInjectors(p.contextInjectors...)
 }
 
 func (p *declarativePlugin) Tools() []tools.Tool {
