@@ -47,6 +47,8 @@ func TestPlanWaveLanes(t *testing.T) {
 		{ID: "7", Name: "other_ord", Input: json.RawMessage(`{}`)},
 		{ID: "8", Name: "write_file", Input: json.RawMessage(`{"path":""}`)},
 		{ID: "9", Name: "write_file", Input: json.RawMessage(`not-json`)},
+		{ID: "10", Name: "db_write", Input: json.RawMessage(`{"path":42}`)},
+		{ID: "11", Name: "db_write", Input: json.RawMessage(`{"path":42}`)},
 	}
 
 	lanes := execute.PlanWaveLanes(calls, func(name string) tools.Tool {
@@ -62,5 +64,6 @@ func TestPlanWaveLanes(t *testing.T) {
 		{7},
 		{8},
 		{9},
+		{10, 11},
 	}, lanes)
 }

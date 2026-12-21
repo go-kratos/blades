@@ -82,9 +82,11 @@ func extractSerializeResource(raw json.RawMessage, argName string) (string, bool
 	}
 	res := gjson.GetBytes(raw, gjson.Escape(argName))
 	switch res.Type {
-	case gjson.String, gjson.Number, gjson.True, gjson.False:
-		trimmed := strings.TrimSpace(res.String())
+	case gjson.String:
+		trimmed := strings.TrimSpace(res.Str)
 		return trimmed, trimmed != ""
+	case gjson.Number, gjson.True, gjson.False:
+		return res.String(), true
 	default:
 		return "", false
 	}
