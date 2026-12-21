@@ -21,13 +21,15 @@ func (passthroughTurnPlanner) PlanTurn(_ context.Context, turn TurnContext) (Tur
 
 type declarativePlugin struct {
 	Base
-	prompts     []prompt.Section
-	tools       []tools.Tool
-	resolver    tools.Resolver
-	policies    []policy.Policy
-	hooks       []hook.Hook
-	turnPlanner TurnPlanner
-	validators  []func() error
+	description      string
+	prompts          []prompt.Section
+	firstUserPrompts []prompt.Section
+	tools            []tools.Tool
+	resolver         tools.Resolver
+	policies         []policy.Policy
+	hooks            []hook.Hook
+	turnPlanner      TurnPlanner
+	validators       []func() error
 }
 
 // New constructs a Plugin from functional capability options.
@@ -40,6 +42,14 @@ func New(name string, opts ...Option) Plugin {
 		opt(p)
 	}
 	return p
+}
+
+// WithDescription sets a short summary rendered in <tools><tool name="...">...</tool></tools>
+// when the plugin has no detailed system prompt instructions.
+func WithDescription(description string) Option {
+	return func(p *declarativePlugin) {
+		p.description = description
+	}
 }
 
 // WithInstruction appends a static system prompt instruction owned by the plugin.
@@ -56,6 +66,24 @@ func WithPrompt(b prompt.Builder) Option {
 	return func(p *declarativePlugin) {
 		if b != nil {
 			p.prompts = append(p.prompts, b.Build)
+		}
+	}
+}
+
+// WithFirstUserInstruction appends static context prepended to the first user message.
+func WithFirstUserInstruction(instruction string) Option {
+	return func(p *declarativePlugin) {
+		if instruction != "" {
+			p.firstUserPrompts = append(p.firstUserPrompts, prompt.Text(instruction))
+		}
+	}
+}
+
+// WithFirstUserPrompt appends a prompt.Builder prepended to the first user message.
+func WithFirstUserPrompt(b prompt.Builder) Option {
+	return func(p *declarativePlugin) {
+		if b != nil {
+			p.firstUserPrompts = append(p.firstUserPrompts, b.Build)
 		}
 	}
 }
@@ -117,6 +145,8 @@ func WithValidator(fn func() error) Option {
 	}
 }
 
+func (p *declarativePlugin) Description() string { return p.description }
+
 func (p *declarativePlugin) Validate() error {
 	for _, fn := range p.validators {
 		if err := fn(); err != nil {
@@ -131,6 +161,13 @@ func (p *declarativePlugin) Prompt() prompt.Builder {
 		return nil
 	}
 	return prompt.New(p.prompts...)
+}
+
+func (p *declarativePlugin) FirstUserPrompt() prompt.Builder {
+	if len(p.firstUserPrompts) == 0 {
+		return nil
+	}
+	return prompt.New(p.firstUserPrompts...)
 }
 
 func (p *declarativePlugin) Tools() []tools.Tool {

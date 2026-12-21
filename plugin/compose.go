@@ -2,10 +2,13 @@ package plugin
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/policy"
@@ -83,6 +86,31 @@ func startSingleRun(ctx context.Context, p Plugin) (Plugin, error) {
 	return r.NewRun(ctx)
 }
 
+const toolsBlockDescription = "The tools you can use below"
+
+var xmlTextDelimiterReplacer = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+)
+
+type toolsBlockXML struct {
+	XMLName     xml.Name `xml:"tools"`
+	Description string   `xml:"description,attr"`
+	Body        string   `xml:",innerxml"`
+}
+
+type toolItemXML struct {
+	XMLName xml.Name `xml:"tool"`
+	Name    string   `xml:"name,attr"`
+	Body    string   `xml:",innerxml"`
+}
+
+type toolInstructionsXML struct {
+	XMLName xml.Name `xml:"tool.instructions"`
+	Body    string   `xml:",innerxml"`
+}
+
 // CollectPrompts gathers non-nil prompt builders contributed by plugins in order.
 func CollectPrompts(plugins []Plugin) []prompt.Builder {
 	var builders []prompt.Builder
@@ -94,6 +122,157 @@ func CollectPrompts(plugins []Plugin) []prompt.Builder {
 		}
 	}
 	return builders
+}
+
+// SystemPromptSection builds a single LobeHub-style <tools> XML prompt section
+// wrapping each active plugin's Prompt() in <tool name="..."><tool.instructions>...</tool.instructions></tool>
+// (or <tool name="...">description</tool> when only Describer is set).
+func SystemPromptSection(plugins []Plugin) prompt.Section {
+	return func(ctx context.Context) ([]content.Part, error) {
+		rendered, err := FormatSystemPromptXML(ctx, plugins)
+		if err != nil || rendered == "" {
+			return nil, err
+		}
+		return []content.Part{content.Text{Text: rendered}}, nil
+	}
+}
+
+// FormatSystemPromptXML renders plugin instructions and descriptions as a
+// LobeHub-style <tools description="The tools you can use below"> XML block.
+func FormatSystemPromptXML(ctx context.Context, plugins []Plugin) (string, error) {
+	var items []string
+	for _, p := range plugins {
+		item, err := formatPluginToolXML(ctx, p)
+		if err != nil {
+			return "", err
+		}
+		if item != "" {
+			items = append(items, item)
+		}
+	}
+	if len(items) == 0 {
+		return "", nil
+	}
+	encoded, err := xml.Marshal(toolsBlockXML{
+		Description: toolsBlockDescription,
+		Body:        "\n" + strings.Join(items, "\n") + "\n",
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func formatPluginToolXML(ctx context.Context, p Plugin) (string, error) {
+	instructions, err := buildPluginInstructions(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	if instructions != "" {
+		instXML, err := xml.Marshal(toolInstructionsXML{Body: instructions})
+		if err != nil {
+			return "", err
+		}
+		itemXML, err := xml.Marshal(toolItemXML{
+			Name: p.Name(),
+			Body: "\n" + string(instXML) + "\n",
+		})
+		return string(itemXML), err
+	}
+	desc, ok := p.(Describer)
+	if !ok {
+		return "", nil
+	}
+	summary := strings.TrimSpace(desc.Description())
+	if summary == "" {
+		return "", nil
+	}
+	itemXML, err := xml.Marshal(toolItemXML{
+		Name: p.Name(),
+		Body: xmlTextDelimiterReplacer.Replace(summary),
+	})
+	return string(itemXML), err
+}
+
+func buildPluginInstructions(ctx context.Context, p Plugin) (string, error) {
+	pp, ok := p.(PromptProvider)
+	if !ok || pp.Prompt() == nil {
+		return "", nil
+	}
+	parts, err := pp.Prompt().Build(ctx)
+	if err != nil {
+		return "", err
+	}
+	text, err := prompt.JoinText(parts)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(text), nil
+}
+
+// InjectFirstUserPrompts prepends any FirstUserPromptProvider sections from
+// plugins onto a shallow copy of the first model.RoleUser message in messages
+// (never mutating stored session messages).
+func InjectFirstUserPrompts(ctx context.Context, plugins []Plugin, messages []*model.Message) ([]*model.Message, error) {
+	prefix, err := buildFirstUserPrefix(ctx, plugins)
+	if err != nil || prefix == "" {
+		return messages, err
+	}
+	firstIdx := firstUserMessageIndex(messages)
+	if firstIdx < 0 {
+		return messages, nil
+	}
+	cloned := slices.Clone(messages)
+	updated := *messages[firstIdx]
+	updated.Parts = prependTextPart(messages[firstIdx].Parts, prefix)
+	cloned[firstIdx] = &updated
+	return cloned, nil
+}
+
+func buildFirstUserPrefix(ctx context.Context, plugins []Plugin) (string, error) {
+	var parts []content.Part
+	for _, p := range plugins {
+		fp, ok := p.(FirstUserPromptProvider)
+		if !ok || fp.FirstUserPrompt() == nil {
+			continue
+		}
+		built, err := fp.FirstUserPrompt().Build(ctx)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, built...)
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return prompt.JoinText(parts)
+}
+
+func firstUserMessageIndex(messages []*model.Message) int {
+	for i, msg := range messages {
+		if msg != nil && msg.Role == model.RoleUser {
+			return i
+		}
+	}
+	return -1
+}
+
+func prependTextPart(parts []content.Part, prefix string) []content.Part {
+	if len(parts) > 0 {
+		if first, ok := parts[0].(content.Text); ok {
+			out := slices.Clone(parts)
+			if first.Text == "" {
+				out[0] = content.Text{Text: prefix}
+				return out
+			}
+			out[0] = content.Text{Text: prefix + "\n\n" + first.Text}
+			return out
+		}
+	}
+	out := make([]content.Part, 0, 1+len(parts))
+	out = append(out, content.Text{Text: prefix})
+	out = append(out, parts...)
+	return out
 }
 
 // CollectTools gathers plugin-owned tools, defaulting empty Schedule.Scope on

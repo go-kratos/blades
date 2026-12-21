@@ -52,9 +52,24 @@ type Runner interface {
 	NewRun(ctx context.Context) (Plugin, error)
 }
 
-// PromptProvider contributes system prompt sections to model requests.
+// Describer is an optional interface implemented by plugins that expose a short
+// summary for the <tools> system block when no detailed Prompt() is provided.
+type Describer interface {
+	Description() string
+}
+
+// PromptProvider contributes system prompt instructions wrapped inside the
+// <tools><tool name="..."><tool.instructions>...</tool.instructions></tool></tools>
+// block in model requests.
 type PromptProvider interface {
 	Prompt() prompt.Builder
+}
+
+// FirstUserPromptProvider contributes static context prepended to the first
+// user message in the model request view (leaving Request.System and stored
+// session messages untouched, matching LobeHub's BaseFirstUserContentProvider).
+type FirstUserPromptProvider interface {
+	FirstUserPrompt() prompt.Builder
 }
 
 // ToolProvider contributes plugin-owned tools to the agent's candidate tool pool.

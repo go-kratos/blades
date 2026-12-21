@@ -91,11 +91,22 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	reqs := capture.Requests()
 	require.Len(t, reqs, 4)
 
-	// System prompt stays 100% byte-identical across every turn (zero prompt-cache invalidation!).
-	assert.Contains(t, reqs[0].System, "<available_tools")
+	// System prompt wraps plugin instructions in <tools><tool name="activator"><tool.instructions>...
+	// while <available_tools> is prepended to the first user message (leaving System shared & stable!).
+	assert.Contains(t, reqs[0].System, `<tools description="The tools you can use below">`)
+	assert.Contains(t, reqs[0].System, `<tool name="activator">`)
+	assert.Contains(t, reqs[0].System, `<tool.instructions>`)
+	assert.NotContains(t, reqs[0].System, `<available_tools description=`)
 	assert.Equal(t, reqs[0].System, reqs[1].System)
 	assert.Equal(t, reqs[1].System, reqs[2].System)
 	assert.Equal(t, reqs[2].System, reqs[3].System)
+
+	firstUser0 := textFromParts(reqs[0].Messages[0].Parts)
+	assert.Contains(t, firstUser0, `<available_tools description="These tools are available on demand`)
+	assert.Contains(t, firstUser0, "</available_tools>\n\nList open PRs")
+	assert.Equal(t, firstUser0, textFromParts(reqs[1].Messages[0].Parts))
+	assert.Equal(t, firstUser0, textFromParts(reqs[2].Messages[0].Parts))
+	assert.Equal(t, firstUser0, textFromParts(reqs[3].Messages[0].Parts))
 
 	// Before activation: only baselinePing + activate_tools are in Request.Tools.
 	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(reqs[0].Tools))

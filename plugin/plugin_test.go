@@ -6,11 +6,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/policy"
-	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,6 +99,7 @@ func TestDeclarativePluginAndComposition(t *testing.T) {
 	p := plugin.New(
 		"fs",
 		plugin.WithInstruction("Use workspace-relative paths."),
+		plugin.WithFirstUserInstruction("<workspace>/repo</workspace>"),
 		plugin.WithTools(
 			stubTool{name: "read_file"},
 			tools.SerializeBy(stubTool{name: "write_file"}, "path"),
@@ -115,14 +116,22 @@ func TestDeclarativePluginAndComposition(t *testing.T) {
 			}, nil
 		}),
 	)
+	descOnly := plugin.New("linear", plugin.WithDescription("Linear connector with 8 tools"))
 
-	prompts := plugin.CollectPrompts([]plugin.Plugin{p})
-	require.Len(t, prompts, 1)
-	parts, err := prompts[0].Build(context.Background())
+	xmlSystem, err := plugin.FormatSystemPromptXML(context.Background(), []plugin.Plugin{p, descOnly})
 	require.NoError(t, err)
-	text, err := prompt.JoinText(parts)
+	assert.Equal(t, `<tools description="The tools you can use below">
+<tool name="fs">
+<tool.instructions>Use workspace-relative paths.</tool.instructions>
+</tool>
+<tool name="linear">Linear connector with 8 tools</tool>
+</tools>`, xmlSystem)
+
+	injected, err := plugin.InjectFirstUserPrompts(context.Background(), []plugin.Plugin{p}, []*model.Message{
+		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "Fix bug"}}},
+	})
 	require.NoError(t, err)
-	assert.Equal(t, "Use workspace-relative paths.", text)
+	assert.Equal(t, "<workspace>/repo</workspace>\n\nFix bug", injected[0].Parts[0].(content.Text).Text)
 
 	collectedTools := plugin.CollectTools([]plugin.Plugin{p})
 	require.Len(t, collectedTools, 2)

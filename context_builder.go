@@ -52,7 +52,10 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 		return nil, plugin.TurnPlan{}, err
 	}
 
-	promptBuilders := append(slices.Clone(b.agent.promptBuilders), plugin.CollectPrompts(b.plugins)...)
+	promptBuilders := slices.Clone(b.agent.promptBuilders)
+	if len(b.plugins) > 0 {
+		promptBuilders = append(promptBuilders, plugin.SystemPromptSection(b.plugins))
+	}
 	systemParts, err := buildSystemParts(ctx, promptBuilders)
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
@@ -62,8 +65,12 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 		return nil, plugin.TurnPlan{}, err
 	}
 
+	preMsgs, err := plugin.InjectFirstUserPrompts(ctx, b.plugins, msgs)
+	if err != nil {
+		return nil, plugin.TurnPlan{}, err
+	}
 	prePlan, err := plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
-		Messages: msgs,
+		Messages: preMsgs,
 		Tools:    allTools,
 		Resolver: b.resolver,
 	})
@@ -84,24 +91,33 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 		})
 	}
 
-	compactedMsgs, compacted, err := b.compactIfNeeded(ctx, req)
+	reqForCount := *req
+	reqForCount.Messages = preMsgs
+	compactedMsgs, compacted, err := b.compactIfNeeded(ctx, &reqForCount, msgs)
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
 	}
-	req.Messages = compactedMsgs
 
+	finalMsgs := preMsgs
 	finalPlan := prePlan
-	if compacted && len(b.plugins) > 0 {
-		finalPlan, err = plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
-			Messages: compactedMsgs,
-			Tools:    allTools,
-			Resolver: b.resolver,
-		})
+	if compacted {
+		finalMsgs, err = plugin.InjectFirstUserPrompts(ctx, b.plugins, compactedMsgs)
 		if err != nil {
 			return nil, plugin.TurnPlan{}, err
 		}
-		req.Tools = specsFromTools(finalPlan.Tools)
+		if len(b.plugins) > 0 {
+			finalPlan, err = plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
+				Messages: finalMsgs,
+				Tools:    allTools,
+				Resolver: b.resolver,
+			})
+			if err != nil {
+				return nil, plugin.TurnPlan{}, err
+			}
+			req.Tools = specsFromTools(finalPlan.Tools)
+		}
 	}
+	req.Messages = finalMsgs
 	if len(finalPlan.Anchors.Anchors) > 0 {
 		req.Options = append(req.Options, finalPlan.Anchors)
 	}
@@ -128,9 +144,13 @@ func (b contextBuilder) resolveAllTools(ctx context.Context) ([]tools.Tool, erro
 	return allTools, nil
 }
 
-func (b contextBuilder) compactIfNeeded(ctx context.Context, req *model.Request) ([]*model.Message, bool, error) {
+func (b contextBuilder) compactIfNeeded(
+	ctx context.Context,
+	reqForCount *model.Request,
+	rawMessages []*model.Message,
+) ([]*model.Message, bool, error) {
 	if b.agent.compactor == nil {
-		return req.Messages, false, nil
+		return rawMessages, false, nil
 	}
 	counter := b.agent.tokenCounter
 	if counter == nil {
@@ -138,16 +158,16 @@ func (b contextBuilder) compactIfNeeded(ctx context.Context, req *model.Request)
 	}
 	threshold := b.agent.contextWindow.Threshold()
 	if threshold > 0 {
-		count, err := counter.CountTokens(ctx, req)
+		count, err := counter.CountTokens(ctx, reqForCount)
 		if err != nil {
 			return nil, false, err
 		}
 		if count.Total() <= threshold {
-			return req.Messages, false, nil
+			return rawMessages, false, nil
 		}
 	}
 	compacted, err := b.agent.compactor.Compact(ctx, compact.Request{
-		Messages:     req.Messages,
+		Messages:     rawMessages,
 		TokenCounter: counter,
 	})
 	if err != nil {

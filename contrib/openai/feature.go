@@ -47,10 +47,10 @@ func buildToolSearchCallID(afterCallID string) string {
 		c := afterCallID[i]
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
 			sanitized.WriteByte(c)
-		} else {
-			clean = false
-			sanitized.WriteByte('_')
+			continue
 		}
+		clean = false
+		sanitized.WriteByte('_')
 	}
 	s := sanitized.String()
 	if clean && len(toolSearchCallIDPrefix)+len(s) <= maxResponsesCallIDLen {

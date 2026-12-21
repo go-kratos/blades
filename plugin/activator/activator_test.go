@@ -50,14 +50,21 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	})
 	require.NoError(t, p.Validate())
 
-	parts, err := p.Prompt().Build(context.Background())
+	sysParts, err := p.Prompt().Build(context.Background())
 	require.NoError(t, err)
-	text, err := prompt.JoinText(parts)
+	sysText, err := prompt.JoinText(sysParts)
 	require.NoError(t, err)
-	assert.Contains(t, text, `<available_tools`)
-	assert.Contains(t, text, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</tool>`)
-	assert.NotContains(t, text, "&#39;")
-	assert.NotContains(t, text, "&#34;")
+	assert.Contains(t, sysText, "Use activate_tools to enable relevant toolkits")
+	assert.NotContains(t, sysText, `<available_tools description=`)
+
+	userParts, err := p.FirstUserPrompt().Build(context.Background())
+	require.NoError(t, err)
+	userText, err := prompt.JoinText(userParts)
+	require.NoError(t, err)
+	assert.Contains(t, userText, `<available_tools`)
+	assert.Contains(t, userText, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</tool>`)
+	assert.NotContains(t, userText, "&#39;")
+	assert.NotContains(t, userText, "&#34;")
 }
 
 func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
@@ -166,12 +173,17 @@ func TestActivatorCustomPluginAndToolNames(t *testing.T) {
 	assert.Equal(t, "mcp-activator", p.Name())
 	assert.Equal(t, "activateTools", p.ToolName())
 
-	parts, err := p.Prompt().Build(context.Background())
+	sysParts, err := p.Prompt().Build(context.Background())
 	require.NoError(t, err)
-	text, err := prompt.JoinText(parts)
+	sysText, err := prompt.JoinText(sysParts)
 	require.NoError(t, err)
-	assert.Contains(t, text, "Use activateTools to enable relevant toolkits")
-	assert.Contains(t, text, "Call activateTools to enable them when needed.")
+	assert.Contains(t, sysText, "Use activateTools to enable relevant toolkits")
+
+	userParts, err := p.FirstUserPrompt().Build(context.Background())
+	require.NoError(t, err)
+	userText, err := prompt.JoinText(userParts)
+	require.NoError(t, err)
+	assert.Contains(t, userText, "Call activateTools to enable them when needed.")
 
 	plan, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: p.Tools()})
 	require.NoError(t, err)

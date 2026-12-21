@@ -106,7 +106,7 @@ func WithToolName(toolName string) Option {
 	}
 }
 
-// WithSystemInstruction overrides the default system instruction prepended ahead of <available_tools>.
+// WithSystemInstruction overrides the default system instruction placed in <tools>.
 func WithSystemInstruction(instruction string) Option {
 	return func(c *config) {
 		c.systemInstruction = instruction
@@ -136,6 +136,7 @@ type Plugin struct {
 	gatedToolOwner map[string]string
 	allEntryTools  []tools.Tool
 	instruction    string
+	catalogXML     string
 	policy         policy.Policy
 	hook           hook.Hook
 	err            error
@@ -147,15 +148,16 @@ type compiledEntry struct {
 }
 
 var (
-	_ plugin.Plugin         = (*Plugin)(nil)
-	_ plugin.Validator      = (*Plugin)(nil)
-	_ plugin.Merger         = (*Plugin)(nil)
-	_ plugin.Runner         = (*Plugin)(nil)
-	_ plugin.PromptProvider = (*Plugin)(nil)
-	_ plugin.ToolProvider   = (*Plugin)(nil)
-	_ plugin.PolicyProvider = (*Plugin)(nil)
-	_ plugin.HookProvider   = (*Plugin)(nil)
-	_ plugin.TurnPlanner    = (*Plugin)(nil)
+	_ plugin.Plugin                  = (*Plugin)(nil)
+	_ plugin.Validator               = (*Plugin)(nil)
+	_ plugin.Merger                  = (*Plugin)(nil)
+	_ plugin.Runner                  = (*Plugin)(nil)
+	_ plugin.PromptProvider          = (*Plugin)(nil)
+	_ plugin.FirstUserPromptProvider = (*Plugin)(nil)
+	_ plugin.ToolProvider            = (*Plugin)(nil)
+	_ plugin.PolicyProvider          = (*Plugin)(nil)
+	_ plugin.HookProvider            = (*Plugin)(nil)
+	_ plugin.TurnPlanner             = (*Plugin)(nil)
 )
 
 // NewPlugin creates an on-demand activator plugin with optional customization.
@@ -222,7 +224,8 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 	}
 
 	if len(p.entries) > 0 {
-		p.instruction = buildSystemInstruction(p.cfg, xmlEntries)
+		p.instruction = resolveSystemInstruction(p.cfg)
+		p.catalogXML = FormatEntriesAsXMLWithTool(xmlEntries, p.cfg.toolName)
 	}
 	p.policy = plugin.CollectPolicy(nil, subPlugins)
 	p.hook = plugin.ChainHooks(plugin.CollectHooks(nil, subPlugins)...)
@@ -326,16 +329,11 @@ func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.T
 	return cleanTools, toolNames, nil
 }
 
-func buildSystemInstruction(cfg config, entries []Entry) string {
-	catalog := FormatEntriesAsXMLWithTool(entries, cfg.toolName)
-	inst := defaultSystemInstruction(cfg.toolName)
+func resolveSystemInstruction(cfg config) string {
 	if cfg.customInstruction {
-		inst = strings.TrimSpace(cfg.systemInstruction)
+		return strings.TrimSpace(cfg.systemInstruction)
 	}
-	if inst == "" {
-		return catalog
-	}
-	return inst + "\n\n" + catalog
+	return defaultSystemInstruction(cfg.toolName)
 }
 
 // ToolName returns the configured activation tool name (defaults to DefaultToolName, "activate_tools").
@@ -423,12 +421,21 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	return merged, nil
 }
 
-// Prompt returns the static system prompt containing activator guidelines and <available_tools>.
+// Prompt returns the activator system guidelines rendered inside <tools> in Request.System.
 func (p *Plugin) Prompt() prompt.Builder {
 	if p.instruction == "" {
 		return nil
 	}
 	return prompt.Text(p.instruction)
+}
+
+// FirstUserPrompt returns the <available_tools> discovery catalog prepended to
+// the first user message so per-conversation catalogs never churn Request.System.
+func (p *Plugin) FirstUserPrompt() prompt.Builder {
+	if p.catalogXML == "" {
+		return nil
+	}
+	return prompt.Text(p.catalogXML)
 }
 
 // Tools returns activate_tools followed by all managed on-demand tools (which

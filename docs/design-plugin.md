@@ -103,12 +103,14 @@ type Runner interface {
     NewRun(ctx context.Context) (Plugin, error)
 }
 
-// 五大 AgentOS 扩展能力（按需实现）
-type PromptProvider   interface { Prompt() prompt.Builder }
-type ToolProvider     interface { Tools() []tools.Tool }
-type ResolverProvider interface { Resolver() tools.Resolver }
-type PolicyProvider   interface { Policy() policy.Policy }
-type HookProvider     interface { Hook() hook.Hook }
+// 六大 AgentOS 扩展能力（按需实现）
+type Describer               interface { Description() string }
+type PromptProvider          interface { Prompt() prompt.Builder }
+type FirstUserPromptProvider interface { FirstUserPrompt() prompt.Builder }
+type ToolProvider            interface { Tools() []tools.Tool }
+type ResolverProvider        interface { Resolver() tools.Resolver }
+type PolicyProvider          interface { Policy() policy.Policy }
+type HookProvider            interface { Hook() hook.Hook }
 
 type TurnContext struct {
     Messages []*model.Message
@@ -178,9 +180,10 @@ func SerializeBy(t Tool, arg string) Tool
 1. 调用实现 `plugin.Runner` 的插件生成本次 Run 独立的插件实例切片。
 2. 汇总静态工具、组合 `Resolver`、拼接 `Policy`（`policy.Chain(pluginPolicies..., agentPolicy)`）与 `Hook`（`[pluginHooks..., agentHooks...]`）。
 3. 每个 Turn 在 `contextBuilder` 中：
-   - 拼接 `[agent.promptBuilders..., pluginPrompts...]` 生成稳定 `Request.System`。
-   - **压缩前**：对候选工具运行所有 `TurnPlanner.PlanTurn`，以真实可见工具集计算 token 数并判断是否触发 `Compactor.Compact`。
-   - **压缩后**：基于压缩后的 `Messages` 重新运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
+   - 保持 Agent 基础 `promptBuilders` 在顶层，将所有活跃插件的 `Prompt()` / `Description()` 统一封装进单个 LobeHub 风格的 `<tools description="The tools you can use below"><tool name="..."><tool.instructions>...</tool.instructions></tool></tools>` XML 块，经 `\n\n` 扁平拼接成单条稳定 `Request.System`。
+   - 将所有实现 `FirstUserPromptProvider` 的插件上下文（如 `activator` 的 `<available_tools>` 目录）前置注入到请求视图的首条 `RoleUser` 消息副本（不修改 `Session` 持久化消息，且不污染跨会话共享的 `Request.System` 缓存前缀）。
+   - **压缩前**：以注入首条用户消息后的请求视图运行 `TurnPlanner.PlanTurn` 并计算真实 token 预算，判断是否触发 `Compactor.Compact`（`Compactor` 仍作用在原始 `Session` 消息快照上，避免重复注入）。
+   - **压缩后**：在压缩后的消息视图上重新注入首条用户消息并运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
 
 #### 4. `skills/` 迁移为标准 Plugin
 
@@ -197,7 +200,7 @@ func SerializeBy(t Tool, arg string) Tool
 - **`activator.Entry`**：描述一个可按需激活的单元（`ID`、`Name`、`Description`、`Instructions`、`Tools []tools.Tool`），并提供便捷构造器 `activator.FromTools(ts...)` 与 `activator.FromPlugin(p, desc)`。
 - **固定前缀友好设计**：
   - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_tools"`），可在同一 Agent 上并存多个独立激活器实例。
-  - `Prompt()` 向 System Prompt 注入静态的 `<available_tools>` XML 目录与激活指引，运行期绝不改写 `Request.System`。
+  - `Prompt()` 仅向 `<tools>` 系统块注入静态的激活指引，`FirstUserPrompt()` 将 `<available_tools>` XML 目录注入首条用户消息副本，运行期绝不改写 `Request.System`。
   - 始终暴露激活引导工具（参数 `identifiers []string`、`reason string`），支持按精确 Entry ID、大小写不敏感名称或唯一子工具函数名解析目标 Entry，在 `ToolResult` 中返回激活确认与 Entry 的 `Instructions`。
 - **基于消息历史的状态推导与内联锚定**：
   - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_tools` `ToolResult`：未激活 Entry 的工具从 `Request.Tools` 中隐藏；已激活 Entry 的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
