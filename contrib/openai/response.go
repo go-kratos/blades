@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"strings"
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/jsonrepair"
@@ -21,6 +22,20 @@ import (
 )
 
 var ErrResponseRequestNil = errors.New("openai/response: request is nil")
+
+// ResponsesToolAnchoringMode controls how newly disclosed tools in model.ToolAnchors
+// are declared inline inside Responses API input items instead of mutating top-level tools[].
+type ResponsesToolAnchoringMode string
+
+const (
+	// ResponsesToolAnchoringOff disables inline tool anchoring and sends full Request.Tools at top level.
+	ResponsesToolAnchoringOff ResponsesToolAnchoringMode = "off"
+	// ResponsesToolAnchoringAdditionalTools declares anchored tools via developer additional_tools items.
+	ResponsesToolAnchoringAdditionalTools ResponsesToolAnchoringMode = "additional_tools"
+	// ResponsesToolAnchoringToolSearch declares anchored tools via synthetic client
+	// tool_search_call / tool_search_output items (with defer_loading: true).
+	ResponsesToolAnchoringToolSearch ResponsesToolAnchoringMode = "tool_search"
+)
 
 type ResponsesConfig struct {
 	BaseURL            string
@@ -41,6 +56,9 @@ type ResponsesConfig struct {
 	ToolInputJSONRepairer jsonrepair.Repairer
 	// Features enables optional provider feature gates (all gates default to false).
 	Features map[string]bool
+	// ToolAnchoring configures inline tool anchoring mode for Responses API requests.
+	// When unset (""), enabling model.FeatureInlineTools defaults to ResponsesToolAnchoringAdditionalTools.
+	ToolAnchoring ResponsesToolAnchoringMode
 }
 
 // ResponsesOption configures an OpenAI Responses API model provider.
@@ -114,9 +132,9 @@ func WithResponsesPreviousResponseID(id string) ResponsesOption {
 }
 
 // WithResponsesFeatures configures feature gates on this Responses provider instance.
-// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools, model.FeatureInlineToolsSearch.
-// If both FeatureInlineToolsSearch and FeatureInlineTools are enabled, FeatureInlineToolsSearch
-// takes precedence as the explicit wire-format override.
+// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools.
+// When model.FeatureInlineTools is enabled and WithResponsesToolAnchoring is not set,
+// inline tool anchoring defaults to ResponsesToolAnchoringAdditionalTools.
 func WithResponsesFeatures(gates map[string]bool) ResponsesOption {
 	return func(c *ResponsesConfig) {
 		if len(gates) == 0 {
@@ -129,10 +147,19 @@ func WithResponsesFeatures(gates map[string]bool) ResponsesOption {
 	}
 }
 
+// WithResponsesToolAnchoring configures the inline tool anchoring wire mode for Responses API requests:
+//   - ResponsesToolAnchoringAdditionalTools: developer notice + additional_tools input items
+//   - ResponsesToolAnchoringToolSearch: synthetic client tool_search_call + tool_search_output items (defer_loading: true)
+//   - ResponsesToolAnchoringOff: disables inline tool anchoring (sends full Request.Tools at top level)
+func WithResponsesToolAnchoring(mode ResponsesToolAnchoringMode) ResponsesOption {
+	return func(c *ResponsesConfig) {
+		c.ToolAnchoring = mode
+	}
+}
+
 var responsesFeatures = []model.FeatureSpec{
 	model.PromptCacheFeatureSpec,
 	model.InlineToolsFeatureSpec,
-	model.InlineToolsSearchFeatureSpec,
 }
 
 // NewResponses constructs an OpenAI Responses API provider. The API key is read
@@ -218,6 +245,20 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 	}
 }
 
+func (m *responseModel) resolveToolAnchoringMode() ResponsesToolAnchoringMode {
+	switch m.config.ToolAnchoring {
+	case ResponsesToolAnchoringOff:
+		return ""
+	case ResponsesToolAnchoringAdditionalTools, ResponsesToolAnchoringToolSearch:
+		return m.config.ToolAnchoring
+	default:
+		if m.features.Enabled(model.FeatureInlineTools) {
+			return ResponsesToolAnchoringAdditionalTools
+		}
+		return ""
+	}
+}
+
 // toResponseParams converts a generic model request into Responses API params.
 func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.ResponseNewParams, error) {
 	if req == nil {
@@ -230,9 +271,8 @@ func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.
 		byMsgIndex map[int][]model.ResolvedToolAnchor
 		notice     string
 	)
-	useSearch := m.features.Enabled(model.FeatureInlineToolsSearch)
-	useInline := m.features.Enabled(model.FeatureInlineTools)
-	if useSearch || useInline {
+	anchoringMode := m.resolveToolAnchoringMode()
+	if anchoringMode != "" {
 		anchorReq := *req
 		anchorReq.Options = mergedOpts
 		toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
@@ -242,7 +282,7 @@ func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
-	input, err := m.toResponseInputWithAnchors(req.Messages, byMsgIndex, notice, useSearch)
+	input, err := m.toResponseInputWithAnchors(req.Messages, byMsgIndex, notice, anchoringMode)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
@@ -321,21 +361,34 @@ func applyResponseOptions(params *responses.ResponseNewParams, opts []model.Opti
 }
 
 func (m *responseModel) toResponseInput(messages []*model.Message) (responses.ResponseInputParam, error) {
-	return m.toResponseInputWithAnchors(messages, nil, "", false)
+	return m.toResponseInputWithAnchors(messages, nil, "", "")
 }
 
 func (m *responseModel) toResponseInputWithAnchors(
 	messages []*model.Message,
 	byMsgIndex map[int][]model.ResolvedToolAnchor,
 	notice string,
-	useSearch bool,
+	mode ResponsesToolAnchoringMode,
 ) (responses.ResponseInputParam, error) {
 	input := make(responses.ResponseInputParam, 0, len(messages))
+	var pendingAnchors []model.ResolvedToolAnchor
+
 	for idx, msg := range messages {
 		if msg == nil {
 			continue
 		}
-		items, err := m.toResponseInputItemsWithAnchors(msg, byMsgIndex[idx], notice, useSearch)
+		if anchors := byMsgIndex[idx]; len(anchors) > 0 {
+			pendingAnchors = append(pendingAnchors, anchors...)
+		}
+
+		batchContinues := msg.Role == model.RoleTool && nextNonNilMessageRole(messages, idx+1) == model.RoleTool
+		var flushAnchors []model.ResolvedToolAnchor
+		if len(pendingAnchors) > 0 && !batchContinues {
+			flushAnchors = pendingAnchors
+			pendingAnchors = nil
+		}
+
+		items, err := m.toResponseInputItemsWithAnchors(msg, flushAnchors, notice, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -344,15 +397,24 @@ func (m *responseModel) toResponseInputWithAnchors(
 	return input, nil
 }
 
+func nextNonNilMessageRole(messages []*model.Message, start int) model.Role {
+	for i := start; i < len(messages); i++ {
+		if messages[i] != nil {
+			return messages[i].Role
+		}
+	}
+	return ""
+}
+
 func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.ResponseInputItemUnionParam, error) {
-	return m.toResponseInputItemsWithAnchors(msg, nil, "", false)
+	return m.toResponseInputItemsWithAnchors(msg, nil, "", "")
 }
 
 func (m *responseModel) toResponseInputItemsWithAnchors(
 	msg *model.Message,
 	anchors []model.ResolvedToolAnchor,
 	notice string,
-	useSearch bool,
+	mode ResponsesToolAnchoringMode,
 ) ([]responses.ResponseInputItemUnionParam, error) {
 	var items []responses.ResponseInputItemUnionParam
 	switch msg.Role {
@@ -386,8 +448,8 @@ func (m *responseModel) toResponseInputItemsWithAnchors(
 			}
 			userParts = append(userParts, part)
 		}
-		if len(anchors) > 0 {
-			inlineItems, err := buildResponseInlineToolItems(anchors, notice, useSearch)
+		if len(anchors) > 0 && mode != "" && mode != ResponsesToolAnchoringOff {
+			inlineItems, err := buildResponseInlineToolItems(anchors, notice, mode)
 			if err != nil {
 				return nil, err
 			}
@@ -422,15 +484,15 @@ type responseToolSearchArguments struct {
 func buildResponseInlineToolItems(
 	anchors []model.ResolvedToolAnchor,
 	notice string,
-	useSearch bool,
+	mode ResponsesToolAnchoringMode,
 ) ([]responses.ResponseInputItemUnionParam, error) {
-	if useSearch {
+	if mode == ResponsesToolAnchoringToolSearch {
 		items := make([]responses.ResponseInputItemUnionParam, 0, len(anchors)*2)
 		for _, anchor := range anchors {
 			if len(anchor.Tools) == 0 {
 				continue
 			}
-			callID := sanitizeToolSearchCallID(anchor.AfterToolCallID)
+			callID := buildToolSearchCallID(anchor.AfterToolCallID)
 			names := make([]string, 0, len(anchor.Tools))
 			deferredTools := make([]responses.ResponseToolSearchOutputItemParamToolUnion, 0, len(anchor.Tools))
 			for _, spec := range anchor.Tools {
@@ -452,13 +514,6 @@ func buildResponseInlineToolItems(
 					OfFunction: fn,
 				})
 			}
-			query := ""
-			for i, name := range names {
-				if i > 0 {
-					query += " "
-				}
-				query += name
-			}
 			items = append(items,
 				responses.ResponseInputItemUnionParam{
 					OfToolSearchCall: &responses.ResponseInputItemToolSearchCallParam{
@@ -466,7 +521,7 @@ func buildResponseInlineToolItems(
 						Execution: "client",
 						Status:    "completed",
 						Arguments: responseToolSearchArguments{
-							Query: query,
+							Query: strings.Join(names, " "),
 							Limit: len(anchor.Tools),
 						},
 					},
@@ -480,6 +535,14 @@ func buildResponseInlineToolItems(
 					},
 				},
 			)
+			if inst := strings.TrimSpace(anchor.Instructions); inst != "" {
+				items = append(items, responses.ResponseInputItemUnionParam{
+					OfMessage: &responses.EasyInputMessageParam{
+						Role:    responses.EasyInputMessageRoleDeveloper,
+						Content: responses.EasyInputMessageContentUnionParam{OfString: param.NewOpt(inst)},
+					},
+				})
+			}
 		}
 		return items, nil
 	}

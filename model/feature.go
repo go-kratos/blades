@@ -16,11 +16,6 @@ const (
 	// FeatureInlineTools enables declaring anchored tools inline inside the
 	// message stream instead of mutating top-level tools[], preserving cached prefixes.
 	FeatureInlineTools = "InlineTools"
-
-	// FeatureInlineToolsSearch enables declaring anchored tools via synthetic
-	// client-executed tool_search_call / tool_search_output items (with defer_loading: true)
-	// for Responses API endpoints that do not pass additional_tools through.
-	FeatureInlineToolsSearch = "InlineToolsSearch"
 )
 
 // Features evaluates whether named provider feature gates are enabled.
@@ -63,14 +58,6 @@ var (
 		Default:     false,
 		Stage:       feature.StageAlpha,
 		Description: "Declare anchored tools inline inside the message stream",
-	}
-
-	// InlineToolsSearchFeatureSpec is the standard FeatureSpec for FeatureInlineToolsSearch.
-	InlineToolsSearchFeatureSpec = FeatureSpec{
-		Name:        FeatureInlineToolsSearch,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Declare anchored tools inline via synthetic client tool_search items",
 	}
 )
 

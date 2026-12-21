@@ -31,7 +31,7 @@ func TestDisabledAndNewFeaturesDefault(t *testing.T) {
 func TestNewFeatureRegistryIsolationAndMetadata(t *testing.T) {
 	t.Parallel()
 
-	gates, err := ParseFeatureGates("PromptCache=true, InlineToolsSearch=true")
+	gates, err := ParseFeatureGates("PromptCache=true, UnknownGate=true")
 	require.NoError(t, err)
 
 	regA := NewFeatureRegistry(gates,
@@ -48,7 +48,7 @@ func TestNewFeatureRegistryIsolationAndMetadata(t *testing.T) {
 
 	assert.True(t, regA.Enabled(FeaturePromptCache))
 	assert.False(t, regA.Enabled(FeatureInlineTools))
-	assert.False(t, regA.Enabled(FeatureInlineToolsSearch), "unregistered gate must be ignored")
+	assert.False(t, regA.Enabled("UnknownGate"), "unregistered gate must be ignored")
 	assert.False(t, regB.Enabled(FeaturePromptCache), "regB must remain isolated from regA")
 
 	var sawPromptCache bool

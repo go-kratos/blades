@@ -344,40 +344,46 @@ func TestResponsesInlineToolsPreservesPrefixAndFallsBackOnCompaction(t *testing.
 	}
 }
 
-func TestResponsesInlineToolsSearchEmitsSyntheticClientSearchPair(t *testing.T) {
+func TestResponsesToolAnchoringOptionModes(t *testing.T) {
 	t.Parallel()
 
 	srv, cap := newResponsesWireServer(t)
-	gates, err := model.ParseFeatureGates("InlineTools=true,InlineToolsSearch=true")
-	if err != nil {
-		t.Fatalf("ParseFeatureGates error: %v", err)
-	}
-	provider := NewResponses(
-		"gpt-test",
-		WithResponsesBaseURL(srv.URL),
-		WithResponsesAPIKey("test-key"),
-		WithResponsesFeatures(gates),
-	)
 
-	allSpecs := sampleInlineToolSpecs()[:3]
+	allSpecs := sampleInlineToolSpecs()
+	// Also test two consecutive RoleTool messages in one parallel batch and distinct special-char call IDs.
 	req := &model.Request{
 		Tools: allSpecs,
 		Messages: []*model.Message{
 			{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "analyze"}}},
 			{Role: model.RoleAssistant, Parts: []content.Part{
 				content.ToolUse{ID: "call:1/a", Name: "load_skill", Input: json.RawMessage(`{"name":"analytics"}`)},
+				content.ToolUse{ID: "call_1_a", Name: "load_skill", Input: json.RawMessage(`{"name":"charts"}`)},
 			}},
 			{Role: model.RoleTool, Parts: []content.Part{
-				content.ToolResult{ID: "call:1/a", Name: "load_skill", Parts: []content.Part{content.Text{Text: "loaded"}}},
+				content.ToolResult{ID: "call:1/a", Name: "load_skill", Parts: []content.Part{content.Text{Text: "loaded sql"}}},
+			}},
+			{Role: model.RoleTool, Parts: []content.Part{
+				content.ToolResult{ID: "call_1_a", Name: "load_skill", Parts: []content.Part{content.Text{Text: "loaded charts"}}},
 			}},
 		},
 		Options: []model.Option{
-			model.ToolAnchors{Anchors: []model.ToolAnchor{{AfterToolCallID: "call:1/a", ToolNames: []string{"sql_query"}}}},
+			model.ToolAnchors{Anchors: []model.ToolAnchor{
+				{AfterToolCallID: "call:1/a", ToolNames: []string{"sql_query"}},
+				{AfterToolCallID: "call_1_a", ToolNames: []string{"chart_render"}, Instructions: "Prefer bar charts"},
+			}},
 		},
 	}
 
-	if _, err := provider.Generate(context.Background(), req); err != nil {
-		t.Fatalf("Generate error: %v", err)
+	// 1. WithResponsesToolAnchoring(ResponsesToolAnchoringToolSearch) enables tool_search directly (and overrides FeatureInlineTools).
+	searchProvider := NewResponses(
+		"gpt-test",
+		WithResponsesBaseURL(srv.URL),
+		WithResponsesAPIKey("test-key"),
+		WithResponsesFeatures(map[string]bool{model.FeatureInlineTools: true}),
+		WithResponsesToolAnchoring(ResponsesToolAnchoringToolSearch),
+	)
+	if _, err := searchProvider.Generate(context.Background(), req); err != nil {
+		t.Fatalf("searchProvider Generate error: %v", err)
 	}
 
 	got := cap.lastMap(t)
@@ -386,28 +392,84 @@ func TestResponsesInlineToolsSearchEmitsSyntheticClientSearchPair(t *testing.T) 
 		t.Fatalf("baseline tools len = %d, want 2", len(wireTools))
 	}
 	wireInput, _ := got["input"].([]any)
-	if len(wireInput) != 5 {
-		t.Fatalf("input len = %d, want 5: %v", len(wireInput), wireInput)
+	// Expected: [0] user, [1] function_call(call:1/a), [2] function_call(call_1_a),
+	// [3] function_call_output(call:1/a), [4] function_call_output(call_1_a),
+	// [5] tool_search_call(1), [6] tool_search_output(1),
+	// [7] tool_search_call(2), [8] tool_search_output(2), [9] developer("Prefer bar charts")
+	if len(wireInput) != 10 {
+		t.Fatalf("input len = %d, want 10: %v", len(wireInput), wireInput)
 	}
-	searchCall, _ := wireInput[3].(map[string]any)
-	searchOut, _ := wireInput[4].(map[string]any)
-	if searchCall["type"] != "tool_search_call" || searchCall["call_id"] != "blades_tool_load_call_1_a" || searchCall["execution"] != "client" {
-		t.Fatalf("unexpected tool_search_call: %#v", searchCall)
+	out1, _ := wireInput[3].(map[string]any)
+	out2, _ := wireInput[4].(map[string]any)
+	if out1["type"] != "function_call_output" || out2["type"] != "function_call_output" {
+		t.Fatalf("parallel RoleTool batch was split: [3]=%#v [4]=%#v", out1, out2)
 	}
-	args, _ := searchCall["arguments"].(map[string]any)
-	if args["query"] != "sql_query" || args["limit"] != float64(1) {
-		t.Fatalf("unexpected tool_search_call arguments: %#v", args)
+	searchCall1, _ := wireInput[5].(map[string]any)
+	searchOut1, _ := wireInput[6].(map[string]any)
+	searchCall2, _ := wireInput[7].(map[string]any)
+	searchOut2, _ := wireInput[8].(map[string]any)
+	devInst2, _ := wireInput[9].(map[string]any)
+	if devInst2["role"] != "developer" || devInst2["content"] != "Prefer bar charts" {
+		t.Fatalf("expected developer instructions item after tool_search_output, got %#v", devInst2)
 	}
-	if searchOut["type"] != "tool_search_output" || searchOut["call_id"] != "blades_tool_load_call_1_a" || searchOut["execution"] != "client" {
-		t.Fatalf("unexpected tool_search_output: %#v", searchOut)
+	id1, _ := searchCall1["call_id"].(string)
+	id2, _ := searchCall2["call_id"].(string)
+	if id1 == "" || id2 == "" || id1 == id2 {
+		t.Fatalf("expected distinct non-empty tool_search call_ids for call:1/a and call_1_a, got %q and %q", id1, id2)
 	}
-	outTools, _ := searchOut["tools"].([]any)
-	if len(outTools) != 1 {
-		t.Fatalf("tool_search_output tools len = %d, want 1", len(outTools))
+	if id2 != "blades_tool_load_call_1_a" {
+		t.Fatalf("clean call_id = %q, want blades_tool_load_call_1_a", id2)
 	}
+	if searchCall1["type"] != "tool_search_call" || searchCall1["execution"] != "client" {
+		t.Fatalf("unexpected tool_search_call: %#v", searchCall1)
+	}
+	args1, _ := searchCall1["arguments"].(map[string]any)
+	if args1["query"] != "sql_query" || args1["limit"] != float64(1) {
+		t.Fatalf("unexpected tool_search_call arguments: %#v", args1)
+	}
+	if searchOut1["type"] != "tool_search_output" || searchOut1["call_id"] != id1 || searchOut2["call_id"] != id2 {
+		t.Fatalf("unexpected tool_search_output: %#v / %#v", searchOut1, searchOut2)
+	}
+	outTools, _ := searchOut1["tools"].([]any)
 	firstTool, _ := outTools[0].(map[string]any)
 	if firstTool["name"] != "sql_query" || firstTool["defer_loading"] != true {
 		t.Fatalf("unexpected deferred tool payload: %#v", firstTool)
+	}
+
+	// 2. WithResponsesToolAnchoring(ResponsesToolAnchoringAdditionalTools) enables additional_tools directly without WithResponsesFeatures.
+	additionalProvider := NewResponses(
+		"gpt-test",
+		WithResponsesBaseURL(srv.URL),
+		WithResponsesAPIKey("test-key"),
+		WithResponsesToolAnchoring(ResponsesToolAnchoringAdditionalTools),
+	)
+	if _, err := additionalProvider.Generate(context.Background(), req); err != nil {
+		t.Fatalf("additionalProvider Generate error: %v", err)
+	}
+	additionalMap := cap.lastMap(t)
+	additionalToolsTop, _ := additionalMap["tools"].([]any)
+	if len(additionalToolsTop) != 2 {
+		t.Fatalf("additional_tools baseline tools len = %d, want 2", len(additionalToolsTop))
+	}
+	if !strings.Contains(string(cap.atRaw(t, 1)), `"type":"additional_tools"`) {
+		t.Fatalf("expected additional_tools item in wire payload: %s", cap.atRaw(t, 1))
+	}
+
+	// 3. WithResponsesToolAnchoring(ResponsesToolAnchoringOff) disables inline anchoring even if FeatureInlineTools is true.
+	offOverrideProvider := NewResponses(
+		"gpt-test",
+		WithResponsesBaseURL(srv.URL),
+		WithResponsesAPIKey("test-key"),
+		WithResponsesFeatures(map[string]bool{model.FeatureInlineTools: true}),
+		WithResponsesToolAnchoring(ResponsesToolAnchoringOff),
+	)
+	if _, err := offOverrideProvider.Generate(context.Background(), req); err != nil {
+		t.Fatalf("offOverrideProvider Generate error: %v", err)
+	}
+	offMap := cap.lastMap(t)
+	offToolsTop, _ := offMap["tools"].([]any)
+	if len(offToolsTop) != 4 {
+		t.Fatalf("expected all 4 tools at top level when ResponsesToolAnchoringOff is set, got %d", len(offToolsTop))
 	}
 }
 

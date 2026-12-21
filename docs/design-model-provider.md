@@ -225,8 +225,7 @@ req := &model.Request{
 所有缓存与内联工具线路行为统一通过 `github.com/go-kratos/feature` 的**实例级 `*feature.Registry`** 显式开启（默认全部关闭），**严禁在 SDK 内嗅探 provider 名称、模型名或 `BaseURL`**：
 
 - `model.FeaturePromptCache`（`"PromptCache"`）：开启 provider 侧提示词缓存映射（如 Anthropic `cache_control` 断点、OpenAI `prompt_cache_key`）。
-- `model.FeatureInlineTools`（`"InlineTools"`）：开启消息流内联增量工具声明（Responses `additional_tools`、Chat `<tools_added>`、Anthropic `inline-tools-2026-09-15` `tool_addition`）。
-- `model.FeatureInlineToolsSearch`（`"InlineToolsSearch"`）：Responses API 客户端合成 `tool_search_call` / `tool_search_output`（`defer_loading: true`）模式；与 `FeatureInlineTools` 同时开启时作为显式覆盖优先生效。
+- `model.FeatureInlineTools`（`"InlineTools"`）：开启消息流内联增量工具声明（Responses 默认使用 `additional_tools`，亦可通过 `openai.WithResponsesToolAnchoring` 选择 `additional_tools` 或 `tool_search` 两种模式；Chat 使用 `<tools_added>`；Anthropic 使用 `inline-tools-2026-09-15` `tool_addition`）。
 
 各 `contrib` provider 仅通过 `With*Features(map[string]bool)` 接收布尔门控配置，并在构造时初始化非空的 `model.Features` 接口（`model.NewFeatures(gates, specs...)`，默认返回全关的 `model.DisabledFeatures()`；未在该实例注册的门控名会被安全忽略）。若配置来源于 `"PromptCache=true,InlineTools=true"` 形式的字符串，由调用方先通过 `model.ParseFeatureGates(expr)` 解析为 `map[string]bool`。
 
@@ -429,7 +428,7 @@ Options 处理：
 | `ResponseFormat` | `response_format`（`json_schema` / `json_object`） |
 | `ReasoningEffort` | `reasoning_effort`（仅 o-series 模型） |
 | `CacheHint` | 默认忽略；开启 `FeaturePromptCache` 且 `CacheHint.Key != ""` 时映射为 `prompt_cache_key` |
-| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时保留 `baseline` 为顶层 `tools[]`，并在锚定 `role=tool` 消息追加 `<tools_added>`（Responses API 则追加 `developer` `additional_tools` 或 `FeatureInlineToolsSearch` 下的合成 `tool_search_call` / `tool_search_output`） |
+| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时保留 `baseline` 为顶层 `tools[]`，并在锚定 `role=tool` 消息追加 `<tools_added>`（Responses API 支持通过 `WithResponsesToolAnchoring` 配置 `additional_tools` 或合成客户端 `tool_search_call` / `tool_search_output` 两种模式） |
 
 text 增量：`delta.content` → `content.Text{Text: chunk}`。tool_call 增量：按 `tool_calls[].index` / `id` 累加 `arguments`。
 

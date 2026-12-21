@@ -1,6 +1,8 @@
 package openai
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -31,19 +33,35 @@ func formatInlineNotice(notice string, instructions ...string) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func sanitizeToolSearchCallID(afterCallID string) string {
-	var b strings.Builder
-	b.Grow(len("blades_tool_load_") + len(afterCallID))
-	b.WriteString("blades_tool_load_")
+const (
+	toolSearchCallIDPrefix = "blades_tool_load_"
+	maxResponsesCallIDLen  = 64
+)
+
+func buildToolSearchCallID(afterCallID string) string {
+	clean := true
+	var sanitized strings.Builder
+	sanitized.Grow(len(afterCallID))
 	for i := 0; i < len(afterCallID); i++ {
 		c := afterCallID[i]
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			b.WriteByte(c)
+			sanitized.WriteByte(c)
 		} else {
-			b.WriteByte('_')
+			clean = false
+			sanitized.WriteByte('_')
 		}
 	}
-	return b.String()
+	s := sanitized.String()
+	if clean && len(toolSearchCallIDPrefix)+len(s) <= maxResponsesCallIDLen {
+		return toolSearchCallIDPrefix + s
+	}
+	sum := sha256.Sum256([]byte(afterCallID))
+	suffix := hex.EncodeToString(sum[:6]) // 12 hex chars
+	maxBody := maxResponsesCallIDLen - len(toolSearchCallIDPrefix) - 1 - len(suffix)
+	if len(s) > maxBody {
+		s = s[:maxBody]
+	}
+	return toolSearchCallIDPrefix + s + "_" + suffix
 }
 
 type chatInlineToolSpec struct {
