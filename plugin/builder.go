@@ -29,12 +29,14 @@ type declarativePlugin struct {
 	hooks            []hook.Hook
 	turnPlanner      TurnPlanner
 	validators       []func() error
+	toolNameMaxLen   int
 }
 
 func New(name string, opts ...Option) Plugin {
 	p := &declarativePlugin{
-		Base:        NewBase(name),
-		turnPlanner: passthroughTurnPlanner{},
+		Base:           NewBase(name),
+		turnPlanner:    passthroughTurnPlanner{},
+		toolNameMaxLen: DefaultToolNameMaxLength,
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -119,6 +121,17 @@ func WithValidator(fn func() error) Option {
 		}
 	}
 }
+
+func WithToolNameMaxLength(maxLen int) Option {
+	return func(p *declarativePlugin) {
+		if maxLen < 0 {
+			maxLen = 0
+		}
+		p.toolNameMaxLen = maxLen
+	}
+}
+
+func (p *declarativePlugin) ToolNameMaxLength() int { return p.toolNameMaxLen }
 
 func (p *declarativePlugin) Description() string { return p.description }
 

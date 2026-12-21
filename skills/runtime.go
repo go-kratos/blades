@@ -11,13 +11,16 @@ import (
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/tools"
 )
 
 // Runtime owns the skill disclosure state for one agent run.
 type Runtime struct {
-	toolset *Toolset
-	tools   []tools.Tool
+	toolset        *Toolset
+	tools          []tools.Tool
+	pluginName     string
+	toolNameMaxLen int
 }
 
 // Disclosure is an immutable view of the tools visible at one model or tool wave.
@@ -66,7 +69,7 @@ func (r *Runtime) DisclosureFromMessages(messages []*model.Message) Disclosure {
 		}
 		for _, part := range message.Parts {
 			result, ok := part.(content.ToolResult)
-			if !ok || result.IsError || result.Name != r.toolset.cfg.loadToolName {
+			if !ok || result.IsError || !r.matchesLoadToolName(result.Name) {
 				continue
 			}
 			if name, ok := r.restorableSkill(result.Parts); ok {
@@ -83,6 +86,14 @@ func (r *Runtime) DisclosureFromMessages(messages []*model.Message) Disclosure {
 		}
 	}
 	return disclosure
+}
+
+func (r *Runtime) matchesLoadToolName(callName string) bool {
+	loadName := r.toolset.cfg.loadToolName
+	if r.pluginName == "" {
+		return callName == loadName
+	}
+	return plugin.MatchesToolCallNameWithMaxLen(callName, r.pluginName, loadName, r.toolNameMaxLen)
 }
 
 func (r *Runtime) restorableSkill(parts []content.Part) (string, bool) {
@@ -117,11 +128,14 @@ func (r *Runtime) restorableSkill(parts []content.Part) (string, bool) {
 func (d Disclosure) FilterTools(allTools []tools.Tool) []tools.Tool {
 	visible := make([]tools.Tool, 0, len(allTools))
 	for _, tool := range allTools {
-		if tool != nil && d.AllowsTool(tool.Spec().Name) {
-			if resourceTool, ok := tool.(loadSkillResourceTool); ok {
-				resourceTool.disclosure = d
-				tool = resourceTool
-			}
+		if tool != nil && d.allowsToolInstance(tool) {
+			tool = plugin.RewriteInnerTool(tool, func(inner tools.Tool) tools.Tool {
+				if resourceTool, ok := inner.(loadSkillResourceTool); ok {
+					resourceTool.disclosure = d
+					return resourceTool
+				}
+				return inner
+			})
 			visible = append(visible, tool)
 		}
 	}
@@ -133,20 +147,48 @@ func (d Disclosure) hasLoadedSkill(name string) bool {
 	return loaded
 }
 
-// AllowsTool reports whether a tool is visible in this disclosure snapshot.
-func (d Disclosure) AllowsTool(name string) bool {
-	if d.toolset == nil || d.isCoreToolName(name) {
+func (d Disclosure) allowsToolInstance(t tools.Tool) bool {
+	wireName := t.Spec().Name
+	origName := plugin.OriginalToolName(t)
+	if d.toolset == nil || d.isCoreToolName(wireName) || d.isCoreToolName(origName) {
 		return true
 	}
-	if !matchesAllowedPattern(name, d.toolset.gatedToolPatterns) {
+	if !d.matchesPatterns(wireName, origName, d.toolset.gatedToolPatterns) {
 		return true
 	}
 	for skillName := range d.loaded {
-		if matchesAllowedPattern(name, d.toolset.toolPatternsBySkill[skillName]) {
+		if d.matchesPatterns(wireName, origName, d.toolset.toolPatternsBySkill[skillName]) {
 			return true
 		}
 	}
 	return false
+}
+
+// AllowsTool reports whether a tool is visible in this disclosure snapshot.
+func (d Disclosure) AllowsTool(name string) bool {
+	origName := name
+	if _, apiPart, hasSep := strings.Cut(name, plugin.ToolNameSeparator); hasSep && apiPart != "" {
+		origName = apiPart
+	}
+	if d.toolset == nil || d.isCoreToolName(name) || d.isCoreToolName(origName) {
+		return true
+	}
+	if !d.matchesPatterns(name, origName, d.toolset.gatedToolPatterns) {
+		return true
+	}
+	for skillName := range d.loaded {
+		if d.matchesPatterns(name, origName, d.toolset.toolPatternsBySkill[skillName]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d Disclosure) matchesPatterns(wireName, origName string, patterns []string) bool {
+	if matchesAllowedPattern(wireName, patterns) {
+		return true
+	}
+	return origName != wireName && matchesAllowedPattern(origName, patterns)
 }
 
 // FilterResolver applies the same disclosure snapshot to lazy tool resolution.
@@ -182,13 +224,14 @@ func (d Disclosure) ToolAnchors(allTools []tools.Tool) model.ToolAnchors {
 				continue
 			}
 			name := tool.Spec().Name
-			if name == "" || d.isCoreToolName(name) {
+			origName := plugin.OriginalToolName(tool)
+			if name == "" || d.isCoreToolName(name) || d.isCoreToolName(origName) {
 				continue
 			}
 			if _, claimed := seenTools[name]; claimed {
 				continue
 			}
-			if matchesAllowedPattern(name, patterns) {
+			if d.matchesPatterns(name, origName, patterns) {
 				seenTools[name] = struct{}{}
 				names = append(names, name)
 			}

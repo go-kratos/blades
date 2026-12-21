@@ -74,6 +74,8 @@ type config struct {
 	systemInstruction  string
 	customInstruction  bool
 	anchorInstructions bool
+	namespaceTools     bool
+	toolNameMaxLen     int
 }
 
 func WithName(name string) Option {
@@ -101,6 +103,15 @@ func WithAnchorInstructions(enabled bool) Option {
 	}
 }
 
+func WithToolNameMaxLength(maxLen int) Option {
+	return func(c *config) {
+		if maxLen < 0 {
+			maxLen = 0
+		}
+		c.toolNameMaxLen = maxLen
+	}
+}
+
 type Plugin struct {
 	plugin.Base
 	cfg            config
@@ -124,16 +135,18 @@ type compiledEntry struct {
 }
 
 var (
-	_ plugin.Plugin          = (*Plugin)(nil)
-	_ plugin.Validator       = (*Plugin)(nil)
-	_ plugin.Merger          = (*Plugin)(nil)
-	_ plugin.Runner          = (*Plugin)(nil)
-	_ plugin.PromptProvider  = (*Plugin)(nil)
-	_ plugin.ContextProvider = (*Plugin)(nil)
-	_ plugin.ToolProvider    = (*Plugin)(nil)
-	_ plugin.PolicyProvider  = (*Plugin)(nil)
-	_ plugin.HookProvider    = (*Plugin)(nil)
-	_ plugin.TurnPlanner     = (*Plugin)(nil)
+	_ plugin.Plugin                    = (*Plugin)(nil)
+	_ plugin.FeatureConfigurer         = (*Plugin)(nil)
+	_ plugin.ToolNameMaxLengthProvider = (*Plugin)(nil)
+	_ plugin.Validator                 = (*Plugin)(nil)
+	_ plugin.Merger                    = (*Plugin)(nil)
+	_ plugin.Runner                    = (*Plugin)(nil)
+	_ plugin.PromptProvider            = (*Plugin)(nil)
+	_ plugin.ContextProvider           = (*Plugin)(nil)
+	_ plugin.ToolProvider              = (*Plugin)(nil)
+	_ plugin.PolicyProvider            = (*Plugin)(nil)
+	_ plugin.HookProvider              = (*Plugin)(nil)
+	_ plugin.TurnPlanner               = (*Plugin)(nil)
 )
 
 func NewPlugin(entries []Entry, opts ...Option) *Plugin {
@@ -142,8 +155,9 @@ func NewPlugin(entries []Entry, opts ...Option) *Plugin {
 
 func defaultConfig() config {
 	return config{
-		name:     DefaultPluginName,
-		toolName: DefaultToolName,
+		name:           DefaultPluginName,
+		toolName:       DefaultToolName,
+		toolNameMaxLen: plugin.DefaultToolNameMaxLength,
 	}
 }
 
@@ -272,35 +286,47 @@ func (p *Plugin) registerEntry(raw Entry) (compiledEntry, error) {
 
 func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.Tool, []string, error) {
 	var (
-		cleanTools []tools.Tool
-		toolNames  []string
+		cleanTools  []tools.Tool
+		toolNames   []string
+		wireActTool = p.WireToolName()
 	)
 	for _, t := range rawTools {
 		if t == nil {
 			continue
 		}
-		specName := strings.TrimSpace(t.Spec().Name)
-		if specName == "" {
+		origName := strings.TrimSpace(plugin.OriginalToolName(t))
+		if origName == "" {
 			return nil, nil, fmt.Errorf("activator: entry %q contains a tool with empty Name", id)
 		}
-		if specName == p.cfg.toolName {
-			return nil, nil, fmt.Errorf("activator: entry %q tool %q conflicts with %s", id, specName, p.cfg.toolName)
+		scopedTool := p.prepareEntryTool(t, id)
+		specName := strings.TrimSpace(scopedTool.Spec().Name)
+		if specName == wireActTool {
+			return nil, nil, fmt.Errorf("activator: entry %q tool %q conflicts with %s", id, specName, wireActTool)
 		}
 		if owner, taken := p.gatedToolOwner[specName]; taken && owner != id {
 			return nil, nil, fmt.Errorf("activator: tool %q is claimed by both %q and %q", specName, owner, id)
 		}
-		scopedTool := tools.DefaultScheduleScope(t, id)
 		p.gatedToolOwner[specName] = id
 		cleanTools = append(cleanTools, scopedTool)
 		if !slices.Contains(toolNames, specName) {
 			toolNames = append(toolNames, specName)
 			p.entriesByTool[specName] = append(p.entriesByTool[specName], id)
 		}
+		if origName != specName && !slices.Contains(p.entriesByTool[origName], id) {
+			p.entriesByTool[origName] = append(p.entriesByTool[origName], id)
+		}
 	}
 	if len(cleanTools) == 0 {
 		return nil, nil, fmt.Errorf("activator: entry %q must declare at least one tool", id)
 	}
 	return cleanTools, toolNames, nil
+}
+
+func (p *Plugin) prepareEntryTool(t tools.Tool, entryID string) tools.Tool {
+	if p.cfg.namespaceTools {
+		return plugin.NamespaceToolWithMaxLen(t, entryID, p.cfg.toolNameMaxLen)
+	}
+	return tools.DefaultScheduleScope(t, entryID)
 }
 
 func resolveSystemInstruction(cfg config) string {
@@ -311,6 +337,25 @@ func resolveSystemInstruction(cfg config) string {
 }
 
 func (p *Plugin) ToolName() string { return p.cfg.toolName }
+
+func (p *Plugin) WireToolName() string {
+	if !p.cfg.namespaceTools {
+		return p.cfg.toolName
+	}
+	return plugin.FormatToolNameWithMaxLen(p.cfg.name, p.cfg.toolName, p.cfg.toolNameMaxLen)
+}
+
+func (p *Plugin) ToolNameMaxLength() int { return p.cfg.toolNameMaxLen }
+
+func (p *Plugin) ConfigureFeatures(features model.Features) plugin.Plugin {
+	ns := features != nil && features.Enabled(plugin.FeatureToolNamespace)
+	if p.cfg.namespaceTools == ns {
+		return p
+	}
+	nextCfg := p.cfg
+	nextCfg.namespaceTools = ns
+	return compilePlugin(p.rawEntries, nextCfg)
+}
 
 func (p *Plugin) Validate() error { return p.err }
 
@@ -405,7 +450,11 @@ func (p *Plugin) Tools() []tools.Tool {
 		return nil
 	}
 	out := make([]tools.Tool, 0, 1+len(p.allEntryTools))
-	out = append(out, activateToolsTool{plugin: p})
+	var actTool tools.Tool = activateToolsTool{plugin: p}
+	if p.cfg.namespaceTools {
+		actTool = plugin.NamespaceToolWithMaxLen(actTool, p.Name(), p.cfg.toolNameMaxLen)
+	}
+	out = append(out, actTool)
 	out = append(out, p.allEntryTools...)
 	return out
 }
@@ -475,7 +524,7 @@ func (p *Plugin) stateFromMessages(messages []*model.Message) activationState {
 		}
 		for _, part := range msg.Parts {
 			res, ok := part.(content.ToolResult)
-			if !ok || res.IsError || res.Name != p.ToolName() {
+			if !ok || res.IsError || !p.matchesActivateToolName(res.Name) {
 				continue
 			}
 			for _, id := range p.restorableEntries(res.Parts) {
@@ -493,6 +542,13 @@ func (p *Plugin) stateFromMessages(messages []*model.Message) activationState {
 		}
 	}
 	return st
+}
+
+func (p *Plugin) matchesActivateToolName(callName string) bool {
+	if !p.cfg.namespaceTools {
+		return callName == p.ToolName()
+	}
+	return plugin.MatchesToolCallNameWithMaxLen(callName, p.Name(), p.ToolName(), p.cfg.toolNameMaxLen)
 }
 
 func (p *Plugin) restorableEntries(parts []content.Part) []string {
@@ -518,7 +574,7 @@ func (p *Plugin) restorableEntries(parts []content.Part) []string {
 }
 
 func (s activationState) isToolVisible(toolName string) bool {
-	if toolName == s.plugin.ToolName() {
+	if toolName == s.plugin.WireToolName() {
 		return true
 	}
 	owner, gated := s.plugin.gatedToolOwner[toolName]
@@ -535,9 +591,13 @@ func (s activationState) filterTools(allTools []tools.Tool) []tools.Tool {
 		if t == nil {
 			continue
 		}
-		if actTool, ok := t.(activateToolsTool); ok {
-			actTool.state = s
-			visible = append(visible, actTool)
+		if _, isAct := plugin.UnwrapTool(t).(activateToolsTool); isAct {
+			rewritten := plugin.RewriteInnerTool(t, func(inner tools.Tool) tools.Tool {
+				actTool := inner.(activateToolsTool)
+				actTool.state = s
+				return actTool
+			})
+			visible = append(visible, rewritten)
 			continue
 		}
 		if s.isToolVisible(t.Spec().Name) {
@@ -653,7 +713,7 @@ func (r dynamicActivatorResolver) ListTurn(ctx context.Context) ([]tools.Tool, e
 }
 
 func (r activatorResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
-	if owner, gated := r.state.plugin.gatedToolOwner[name]; gated {
+	if owner, gated := r.state.plugin.lookupGatedOwner(name); gated {
 		if _, active := r.state.activated[owner]; !active {
 			return nil, &tools.ErrResolveFeedback{
 				Message: fmt.Sprintf(
@@ -667,6 +727,20 @@ func (r activatorResolver) Resolve(ctx context.Context, name string) (tools.Tool
 		}
 	}
 	return r.inner.Resolve(ctx, name)
+}
+
+func (p *Plugin) lookupGatedOwner(name string) (string, bool) {
+	if owner, gated := p.gatedToolOwner[name]; gated {
+		return owner, true
+	}
+	if !p.cfg.namespaceTools || strings.Contains(name, plugin.ToolNameSeparator) {
+		return "", false
+	}
+	owners := p.entriesByTool[name]
+	if len(owners) == 1 {
+		return owners[0], true
+	}
+	return "", false
 }
 
 type activateToolsTool struct {

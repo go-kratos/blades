@@ -18,8 +18,15 @@ import (
 var ErrEmptyPluginName = errors.New("plugin: name must not be empty")
 
 func Compile(plugins []Plugin) ([]Plugin, error) {
+	return CompileWithFeatures(plugins, model.DisabledFeatures())
+}
+
+func CompileWithFeatures(plugins []Plugin, features model.Features) ([]Plugin, error) {
 	if len(plugins) == 0 {
 		return nil, nil
+	}
+	if features == nil {
+		features = model.DisabledFeatures()
 	}
 	compiled := make([]Plugin, 0, len(plugins))
 	indexByName := make(map[string]int, len(plugins))
@@ -27,6 +34,9 @@ func Compile(plugins []Plugin) ([]Plugin, error) {
 	for _, p := range plugins {
 		if p == nil {
 			continue
+		}
+		if fc, ok := p.(FeatureConfigurer); ok {
+			p = fc.ConfigureFeatures(features)
 		}
 		name := strings.TrimSpace(p.Name())
 		if name == "" {
@@ -200,6 +210,14 @@ func buildPluginInstructions(ctx context.Context, p Plugin) (string, error) {
 }
 
 func CollectTools(plugins []Plugin) []tools.Tool {
+	return CollectToolsWithFeatures(plugins, model.DisabledFeatures())
+}
+
+func CollectToolsWithFeatures(plugins []Plugin, features model.Features) []tools.Tool {
+	if features == nil {
+		features = model.DisabledFeatures()
+	}
+	namespace := features.Enabled(FeatureToolNamespace)
 	var out []tools.Tool
 	for _, p := range plugins {
 		tp, ok := p.(ToolProvider)
@@ -207,8 +225,13 @@ func CollectTools(plugins []Plugin) []tools.Tool {
 			continue
 		}
 		scope := p.Name()
+		maxLen := pluginToolNameMaxLength(p)
 		for _, t := range tp.Tools() {
 			if t == nil {
+				continue
+			}
+			if namespace {
+				out = append(out, NamespaceToolWithMaxLen(t, scope, maxLen))
 				continue
 			}
 			out = append(out, tools.DefaultScheduleScope(t, scope))
@@ -218,11 +241,19 @@ func CollectTools(plugins []Plugin) []tools.Tool {
 }
 
 func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
+	return CollectResolverWithFeatures(base, plugins, model.DisabledFeatures())
+}
+
+func CollectResolverWithFeatures(base tools.Resolver, plugins []Plugin, features model.Features) tools.Resolver {
+	if features == nil {
+		features = model.DisabledFeatures()
+	}
+	namespace := features.Enabled(FeatureToolNamespace)
 	resolvers := make([]tools.Resolver, 0, 1+len(plugins))
 	resolvers = append(resolvers, base)
 	for _, p := range plugins {
 		if rp, ok := p.(ResolverProvider); ok {
-			resolvers = append(resolvers, scopeResolver(rp.Resolver(), p.Name()))
+			resolvers = append(resolvers, scopeResolver(rp.Resolver(), p.Name(), namespace, pluginToolNameMaxLength(p)))
 		}
 	}
 	return ChainResolvers(resolvers...)
@@ -232,7 +263,7 @@ func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
 	policies := make([]policy.Policy, 0, len(plugins)+1)
 	for _, p := range plugins {
 		if pp, ok := p.(PolicyProvider); ok {
-			policies = append(policies, pp.Policy())
+			policies = append(policies, scopePolicy(pp.Policy(), p.Name()))
 		}
 	}
 	policies = append(policies, agentPolicy)
@@ -274,6 +305,18 @@ func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
 }
 
 func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnPlan, error) {
+	return PlanTurnWithFeatures(ctx, plugins, initial, model.DisabledFeatures())
+}
+
+func PlanTurnWithFeatures(
+	ctx context.Context,
+	plugins []Plugin,
+	initial TurnContext,
+	features model.Features,
+) (TurnPlan, error) {
+	if features == nil {
+		features = model.DisabledFeatures()
+	}
 	cur := TurnContext{
 		Messages: initial.Messages,
 		Tools:    initial.Tools,
@@ -300,6 +343,9 @@ func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnP
 		if notice == "" && plan.Anchors.Notice != "" {
 			notice = plan.Anchors.Notice
 		}
+	}
+	if features.Enabled(FeatureToolNamespace) {
+		cur.Resolver = wrapOfferedRepairResolver(cur.Resolver, cur.Tools)
 	}
 	return TurnPlan{
 		Tools:    cur.Tools,
@@ -473,9 +519,41 @@ func (c compositeHook) AfterTurn(ctx context.Context, t *hook.Turn, summary *hoo
 	return nil
 }
 
-type scopedResolver struct {
-	inner tools.Resolver
+type scopedPolicy struct {
+	inner policy.Policy
 	scope string
+}
+
+func scopePolicy(pol policy.Policy, scope string) policy.Policy {
+	if pol == nil || scope == "" {
+		return pol
+	}
+	return scopedPolicy{inner: pol, scope: scope}
+}
+
+func (p scopedPolicy) Check(ctx context.Context, req policy.ToolRequest) (policy.Decision, error) {
+	nt, ok := req.Tool.(NamespacedTool)
+	if !ok || nt.PluginName() != p.scope {
+		return p.inner.Check(ctx, req)
+	}
+	unwrapped := nt.Unwrap()
+	dec, err := p.inner.Check(ctx, policy.ToolRequest{Tool: unwrapped, Input: req.Input})
+	if err != nil {
+		return dec, err
+	}
+	if dec.Action == policy.Modify && dec.Modified != nil && dec.Modified.Tool != nil && dec.Modified.Tool.Spec().Name == unwrapped.Spec().Name {
+		modified := *dec.Modified
+		modified.Tool = req.Tool
+		dec.Modified = &modified
+	}
+	return dec, nil
+}
+
+type scopedResolver struct {
+	inner     tools.Resolver
+	scope     string
+	namespace bool
+	maxLen    int
 }
 
 type dynamicScopedResolver struct {
@@ -483,11 +561,11 @@ type dynamicScopedResolver struct {
 	dynamic tools.DynamicResolver
 }
 
-func scopeResolver(r tools.Resolver, scope string) tools.Resolver {
+func scopeResolver(r tools.Resolver, scope string, namespace bool, maxLen int) tools.Resolver {
 	if r == nil || scope == "" {
 		return r
 	}
-	base := scopedResolver{inner: r, scope: scope}
+	base := scopedResolver{inner: r, scope: scope, namespace: namespace, maxLen: maxLen}
 	if dyn, ok := r.(tools.DynamicResolver); ok {
 		return dynamicScopedResolver{scopedResolver: base, dynamic: dyn}
 	}
@@ -499,15 +577,46 @@ func (r scopedResolver) List(ctx context.Context) ([]tools.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scopeTools(ts, r.scope), nil
+	return r.wrapTools(ts), nil
 }
 
 func (r scopedResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
-	t, err := r.inner.Resolve(ctx, name)
-	if err != nil || t == nil {
-		return t, err
+	if !r.namespace {
+		t, err := r.inner.Resolve(ctx, name)
+		if err != nil || t == nil {
+			return t, err
+		}
+		return tools.DefaultScheduleScope(t, r.scope), nil
 	}
-	return tools.DefaultScheduleScope(t, r.scope), nil
+	return r.resolveNamespaced(ctx, name)
+}
+
+func (r scopedResolver) resolveNamespaced(ctx context.Context, name string) (tools.Tool, error) {
+	idPart, apiPart, hasSep := strings.Cut(name, ToolNameSeparator)
+	if !hasSep || !matchesPluginIdentifier(idPart, r.scope) {
+		return nil, nil
+	}
+	if !strings.HasPrefix(apiPart, ToolNameHashPrefix) {
+		t, err := r.inner.Resolve(ctx, apiPart)
+		if err != nil || t == nil {
+			return t, err
+		}
+		return NamespaceToolWithMaxLen(t, r.scope, r.maxLen), nil
+	}
+	ts, err := listResolverTurn(ctx, r.inner)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range ts {
+		if t == nil {
+			continue
+		}
+		wrapped := NamespaceToolWithMaxLen(t, r.scope, r.maxLen)
+		if wrapped.Spec().Name == name {
+			return wrapped, nil
+		}
+	}
+	return nil, nil
 }
 
 func (r dynamicScopedResolver) ListTurn(ctx context.Context) ([]tools.Tool, error) {
@@ -515,18 +624,23 @@ func (r dynamicScopedResolver) ListTurn(ctx context.Context) ([]tools.Tool, erro
 	if err != nil {
 		return nil, err
 	}
-	return scopeTools(ts, r.scope), nil
+	return r.wrapTools(ts), nil
 }
 
-func scopeTools(ts []tools.Tool, scope string) []tools.Tool {
+func (r scopedResolver) wrapTools(ts []tools.Tool) []tools.Tool {
 	if len(ts) == 0 {
 		return ts
 	}
 	out := make([]tools.Tool, 0, len(ts))
 	for _, t := range ts {
-		if t != nil {
-			out = append(out, tools.DefaultScheduleScope(t, scope))
+		if t == nil {
+			continue
 		}
+		if r.namespace {
+			out = append(out, NamespaceToolWithMaxLen(t, r.scope, r.maxLen))
+			continue
+		}
+		out = append(out, tools.DefaultScheduleScope(t, r.scope))
 	}
 	return out
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
@@ -20,14 +21,17 @@ const (
 type Option func(*pluginConfig)
 
 type pluginConfig struct {
-	name    string
-	toolset toolsetConfig
+	name           string
+	toolset        toolsetConfig
+	namespaceTools bool
+	toolNameMaxLen int
 }
 
 func defaultPluginConfig() pluginConfig {
 	return pluginConfig{
-		name:    DefaultPluginName,
-		toolset: defaultToolsetConfig(),
+		name:           DefaultPluginName,
+		toolset:        defaultToolsetConfig(),
+		toolNameMaxLen: plugin.DefaultToolNameMaxLength,
 	}
 }
 
@@ -62,6 +66,15 @@ func WithSystemInstruction(instruction string) Option {
 	}
 }
 
+func WithToolNameMaxLength(maxLen int) Option {
+	return func(c *pluginConfig) {
+		if maxLen < 0 {
+			maxLen = 0
+		}
+		c.toolNameMaxLen = maxLen
+	}
+}
+
 type Plugin struct {
 	plugin.Base
 	cfg     pluginConfig
@@ -71,13 +84,15 @@ type Plugin struct {
 }
 
 var (
-	_ plugin.Plugin         = (*Plugin)(nil)
-	_ plugin.Validator      = (*Plugin)(nil)
-	_ plugin.Merger         = (*Plugin)(nil)
-	_ plugin.Runner         = (*Plugin)(nil)
-	_ plugin.PromptProvider = (*Plugin)(nil)
-	_ plugin.ToolProvider   = (*Plugin)(nil)
-	_ plugin.TurnPlanner    = (*Plugin)(nil)
+	_ plugin.Plugin                    = (*Plugin)(nil)
+	_ plugin.FeatureConfigurer         = (*Plugin)(nil)
+	_ plugin.ToolNameMaxLengthProvider = (*Plugin)(nil)
+	_ plugin.Validator                 = (*Plugin)(nil)
+	_ plugin.Merger                    = (*Plugin)(nil)
+	_ plugin.Runner                    = (*Plugin)(nil)
+	_ plugin.PromptProvider            = (*Plugin)(nil)
+	_ plugin.ToolProvider              = (*Plugin)(nil)
+	_ plugin.TurnPlanner               = (*Plugin)(nil)
 )
 
 func NewPlugin(skillList []Skill, opts ...Option) *Plugin {
@@ -122,6 +137,18 @@ func (p *Plugin) LoadToolName() string { return p.toolset.cfg.loadToolName }
 
 func (p *Plugin) LoadResourceToolName() string { return p.toolset.cfg.loadResourceToolName }
 
+func (p *Plugin) ToolNameMaxLength() int { return p.cfg.toolNameMaxLen }
+
+func (p *Plugin) ConfigureFeatures(features model.Features) plugin.Plugin {
+	ns := features != nil && features.Enabled(plugin.FeatureToolNamespace)
+	if p.cfg.namespaceTools == ns {
+		return p
+	}
+	nextCfg := p.cfg
+	nextCfg.namespaceTools = ns
+	return compileSkillsPlugin(p.skills, nextCfg)
+}
+
 func (p *Plugin) Validate() error { return p.err }
 
 func (p *Plugin) Toolset() *Toolset { return p.toolset }
@@ -159,7 +186,7 @@ func (p *Plugin) Prompt() prompt.Builder {
 func (p *Plugin) Tools() []tools.Tool { return p.toolset.Tools() }
 
 func (p *Plugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
-	return planDisclosureTurn(p.toolset.NewRuntime(), turn), nil
+	return p.planDisclosureTurn(p.newPluginRuntime(), turn), nil
 }
 
 func (p *Plugin) NewRun(_ context.Context) (plugin.Plugin, error) {
@@ -168,8 +195,17 @@ func (p *Plugin) NewRun(_ context.Context) (plugin.Plugin, error) {
 	}
 	return &runPlugin{
 		Plugin:  p,
-		runtime: p.toolset.NewRuntime(),
+		runtime: p.newPluginRuntime(),
 	}, nil
+}
+
+func (p *Plugin) newPluginRuntime() *Runtime {
+	rt := p.toolset.NewRuntime()
+	if p.cfg.namespaceTools {
+		rt.pluginName = p.Name()
+		rt.toolNameMaxLen = p.cfg.toolNameMaxLen
+	}
+	return rt
 }
 
 type runPlugin struct {
@@ -180,10 +216,10 @@ type runPlugin struct {
 func (r *runPlugin) Tools() []tools.Tool { return r.runtime.Tools() }
 
 func (r *runPlugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
-	return planDisclosureTurn(r.runtime, turn), nil
+	return r.planDisclosureTurn(r.runtime, turn), nil
 }
 
-func planDisclosureTurn(rt *Runtime, turn plugin.TurnContext) plugin.TurnPlan {
+func (p *Plugin) planDisclosureTurn(rt *Runtime, turn plugin.TurnContext) plugin.TurnPlan {
 	disclosure := rt.DisclosureFromMessages(turn.Messages)
 	return plugin.TurnPlan{
 		Tools:    disclosure.FilterTools(turn.Tools),

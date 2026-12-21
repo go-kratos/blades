@@ -210,11 +210,38 @@ func SerializeBy(t Tool, arg string) Tool
   - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_tools` `ToolResult`：未激活 Entry 的工具从 `Request.Tools` 中隐藏；已激活 Entry 的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
   - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用候选池中的工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_tools` 激活对应 `ID`。
 
+#### 6. Feature Gate 控制的插件工具命名空间（`FeatureToolNamespace`）
+
+多插件装配场景下，不同插件或不同 MCP 连接器常暴露同名工具（例如多个连接器均提供 `search` 或 `list_issues`）。为消除跨插件工具重名冲突、同时避免破坏既有裸工具名行为，工具名命名空间改写通过 Feature Gate `plugin.FeatureToolNamespace`（`"ToolNamespace"`，默认 `false`）按需开启：
+
+```go
+gates, _ := model.ParseFeatureGates("ToolNamespace=true")
+agent, err := blades.NewAgent(
+    "assistant",
+    blades.WithModel(provider),
+    blades.WithFeatures(gates),
+    blades.WithPlugins(githubPlugin, notionPlugin, actPlugin),
+)
+```
+
+开启 `ToolNamespace=true` 时，对标 LobeHub `ToolNameResolver` 执行双向转换与容错修复：
+
+- **出站名称编码（`plugin.FormatToolName` / `plugin.NamespaceTool`）**：
+  - 插件工具统一编码为 `<plugin>____<tool>`（如 `skills____load_skill`、`activator____activate_tools`；`activator.Entry` 子工具按 `Entry.ID` 编码为 `<entryID>____<tool>`）；直接通过 `blades.WithTools` 注册的根级工具保持原名不变。
+  - 若分段包含 `[^A-Za-z0-9_-]` 字符（如点号、斜杠、非 ASCII 字符），自动哈希为 `MD5HASH_<12-hex>` 以满足严格模型的函数名校验。
+  - 当总长度达到阈值（默认 `64`，可通过 `WithToolNameMaxLength(0)` 关闭长度压缩）时，依次对工具名分段与插件名分段执行 `MD5HASH_<12-hex>` 压缩。
+  - 插件自有的 `Policy()` 自动解包自身 `NamespacedTool`，插件内部仍可按局部工具名编写策略规则；`skills` 的 `allowed-tools` 同时兼容局部原名与编码名匹配。
+- **入站反向解析与容错修复**：
+  - **精确命中与哈希反查**：`ResolverProvider` 自动拆分 `____` 并支持将 `MD5HASH_` 分段反查回原始工具。
+  - **裸名回退（Bare-Name Fallback）**：若模型省略前缀直接输出裸工具名（如 `activate_tools`），在当前 turn 已披露工具集中唯一匹配 `OriginalName` 时自动命中；若同时命中多个活跃插件的同名工具（如 `github____search` 与 `notion____search`），返回 `tools.ErrResolveFeedback` 提示模型改用完整工具名。
+  - **分隔符纠错（Squashed Repair）**：若模型将 `____` 误写为 `~~__` 等变体，归一化比较字母数字序列并在当前 turn 披露工具集中唯一命中时自动修复。
+
 ## 致谢
 
 特别感谢 [LobeHub](https://github.com/lobehub/lobe-chat) 团队在 Agent 插件分层与 Prompt Cache 工程实践上的开源探索。Blades 插件系统的多项核心设计直接受益于 LobeHub 代码库中的架构思路：
 
 - **插件分层与系统提示词组织**（`@lobechat/builtin-tools`、`@lobechat/prompts`）：将高级 Agent 能力封装为自包含插件，并统一收敛到单条 `<tools><tool name="...">...</tool></tools>` 系统块中以维持稳定的缓存前缀。
 - **按缓存生命周期划分的上下文注入器**（`@lobechat/context-engine`）：参考 `BaseFirstUserContentProvider`、`BaseEveryUserContentProvider`、`BaseLastUserContentProvider` 与 `BaseVirtualLastUserContentProvider` 的分层方式，在 `plugin/` 中抽象出 `ContextInjector` 及四档槽位构造器，使会话级动态目录与高频步级状态不再污染跨会话的 `Request.System`。
+- **插件工具命名空间编码与容错反解**（`@lobechat/context-engine` `ToolNameResolver`）：通过 `<plugin>____<tool>` 命名空间隔离、`MD5HASH_` 非法字符与超长名称压缩，以及裸名回退和分隔符损坏修复，解决多插件同名工具冲突与模型拼写漂移问题。
 - **按需工具激活与内联锚定协同**（`@lobechat/builtin-tool-activator`）：通过首条用户消息承载 `<available_tools>` 目录、配合 `activate_tools` 与历史锚点内联注入，在扩展大规模工具集的同时保持已有上下文的 Prompt Cache 命中。
 - **Tool-Wave 车道调度**（`ordered` 与 `serializeBy`）：在不向模型暴露额外 Schema 字段的前提下，为单次并行工具调用波次提供顺序车道与同资源互斥车道控制。

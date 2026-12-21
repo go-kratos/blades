@@ -1,6 +1,8 @@
 package blades
 
 import (
+	"maps"
+
 	"github.com/go-kratos/blades/compact"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
@@ -46,6 +48,18 @@ func WithToolsResolver(r tools.Resolver) AgentOption {
 func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 	return func(a *llmAgent) {
 		a.plugins = append(a.plugins, plugins...)
+	}
+}
+
+func WithFeatures(gates map[string]bool) AgentOption {
+	return func(a *llmAgent) {
+		if len(gates) == 0 {
+			return
+		}
+		if a.featureGates == nil {
+			a.featureGates = make(map[string]bool, len(gates))
+		}
+		maps.Copy(a.featureGates, gates)
 	}
 }
 

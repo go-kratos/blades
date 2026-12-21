@@ -2,6 +2,7 @@ package blades
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/go-kratos/blades/compact"
@@ -46,6 +47,8 @@ type llmAgent struct {
 	contextWindow  model.ContextWindow
 	tokenCounter   model.TokenCounter
 	policy         policy.Policy
+	featureGates   map[string]bool
+	features       model.Features
 	thinkingAsText bool
 }
 
@@ -55,6 +58,7 @@ func NewAgent(name string, opts ...AgentOption) (Agent, error) {
 		name:          name,
 		tokenCounter:  model.ApproxTokenCounter{},
 		contextWindow: model.ContextWindow{MaxTokens: 128_000, OutputTokens: 8_192},
+		features:      model.DisabledFeatures(),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -69,7 +73,8 @@ func NewAgent(name string, opts ...AgentOption) (Agent, error) {
 }
 
 func (a *llmAgent) configurePlugins() error {
-	compiled, err := plugin.Compile(a.plugins)
+	a.features = model.NewFeatures(a.featureGates, plugin.ToolNamespaceFeatureSpec)
+	compiled, err := plugin.CompileWithFeatures(a.plugins, a.features)
 	if err != nil {
 		return err
 	}
@@ -99,8 +104,8 @@ func (a *llmAgent) Run(ctx context.Context, input <-chan event.Input) (<-chan ev
 	if err != nil {
 		return nil, err
 	}
-	resolver := plugin.CollectResolver(a.resolver, runPlugins)
-	pluginTools := plugin.CollectTools(runPlugins)
+	resolver := plugin.CollectResolverWithFeatures(a.resolver, runPlugins, a.features)
+	pluginTools := plugin.CollectToolsWithFeatures(runPlugins, a.features)
 	allTools, err := resolveInitialTools(ctx, a.tools, resolver, pluginTools)
 	if err != nil {
 		return nil, err
@@ -149,5 +154,6 @@ func (a *llmAgent) clone() *llmAgent {
 	fork.tools = slices.Clone(a.tools)
 	fork.plugins = slices.Clone(a.plugins)
 	fork.promptBuilders = slices.Clone(a.promptBuilders)
+	fork.featureGates = maps.Clone(a.featureGates)
 	return &fork
 }
