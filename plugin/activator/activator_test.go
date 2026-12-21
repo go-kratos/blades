@@ -36,6 +36,10 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithToolName("")).Validate(), "tool name must not be empty")
 	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "empty"}}).Validate(), "must declare at least one tool")
 	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{
+		{ID: "Foo", Tools: []tools.Tool{dummyTool{name: "foo_1"}}},
+		{ID: "foo", Tools: []tools.Tool{dummyTool{name: "foo_2"}}},
+	}).Validate(), `duplicate entry ID "foo" (conflicts with "Foo")`)
+	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{
 		{ID: "a", Tools: []tools.Tool{dummyTool{name: "shared"}}},
 		{ID: "b", Tools: []tools.Tool{dummyTool{name: "shared"}}},
 	}).Validate(), `claimed by both "a" and "b"`)
@@ -192,4 +196,41 @@ func TestActivatorCustomPluginAndToolNames(t *testing.T) {
 	fb, ok := tools.IsResolveFeedback(err)
 	require.True(t, ok)
 	assert.Contains(t, fb.Message, `call activateTools with identifier "mcp-github" first`)
+}
+
+func TestActivatorAmbiguousDisplayNameDoesNotGuess(t *testing.T) {
+	t.Parallel()
+
+	p := activator.NewPlugin([]activator.Entry{
+		{
+			ID:    "gh-public",
+			Name:  "GitHub",
+			Tools: []tools.Tool{dummyTool{name: "gh_pub_list"}},
+		},
+		{
+			ID:    "gh-enterprise",
+			Name:  "github",
+			Tools: []tools.Tool{dummyTool{name: "gh_ent_list"}},
+		},
+		{
+			ID:    "lin",
+			Name:  "Linear Cloud",
+			Tools: []tools.Tool{dummyTool{name: "lin_list"}},
+		},
+	})
+	require.NoError(t, p.Validate())
+
+	plan, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: p.Tools()})
+	require.NoError(t, err)
+
+	res, err := plan.Tools[0].Handle(
+		context.Background(),
+		json.RawMessage(`{"identifiers":["GitHub","GH-PUBLIC","linear cloud"],"reason":"check resolution"}`),
+	)
+	require.NoError(t, err)
+	text := res.Parts[0].(content.Text).Text
+	assert.Contains(t, text, `"not_found":["GitHub"]`)
+	assert.Contains(t, text, `"id":"gh-public"`)
+	assert.Contains(t, text, `"id":"lin"`)
+	assert.NotContains(t, text, `"id":"gh-enterprise"`)
 }

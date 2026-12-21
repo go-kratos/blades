@@ -114,19 +114,20 @@ func WithToolNameMaxLength(maxLen int) Option {
 
 type Plugin struct {
 	plugin.Base
-	cfg            config
-	rawEntries     []Entry
-	entries        []compiledEntry
-	entryByID      map[string]compiledEntry
-	entryByLower   map[string]string
-	entriesByTool  map[string][]string
-	gatedToolOwner map[string]string
-	allEntryTools  []tools.Tool
-	instruction    string
-	catalogXML     string
-	policy         policy.Policy
-	hook           hook.Hook
-	err            error
+	cfg                config
+	rawEntries         []Entry
+	entries            []compiledEntry
+	entryByID          map[string]compiledEntry
+	entryIDByLower     map[string]string
+	entriesByLowerName map[string][]string
+	entriesByTool      map[string][]string
+	gatedToolOwner     map[string]string
+	allEntryTools      []tools.Tool
+	instruction        string
+	catalogXML         string
+	policy             policy.Policy
+	hook               hook.Hook
+	err                error
 }
 
 type compiledEntry struct {
@@ -173,13 +174,14 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 	cfg.name = strings.TrimSpace(cfg.name)
 	cfg.toolName = strings.TrimSpace(cfg.toolName)
 	p := &Plugin{
-		Base:           plugin.NewBase(cfg.name),
-		cfg:            cfg,
-		rawEntries:     slices.Clone(entries),
-		entryByID:      make(map[string]compiledEntry, len(entries)),
-		entryByLower:   make(map[string]string, len(entries)*2),
-		entriesByTool:  make(map[string][]string),
-		gatedToolOwner: make(map[string]string),
+		Base:               plugin.NewBase(cfg.name),
+		cfg:                cfg,
+		rawEntries:         slices.Clone(entries),
+		entryByID:          make(map[string]compiledEntry, len(entries)),
+		entryIDByLower:     make(map[string]string, len(entries)),
+		entriesByLowerName: make(map[string][]string, len(entries)),
+		entriesByTool:      make(map[string][]string),
+		gatedToolOwner:     make(map[string]string),
 	}
 	if cfg.name == "" {
 		p.err = errors.New("activator: plugin name must not be empty")
@@ -253,11 +255,12 @@ func (p *Plugin) registerEntry(raw Entry) (compiledEntry, error) {
 	if id == "" {
 		return compiledEntry{}, errors.New("activator: entry ID must not be empty")
 	}
-	if id == p.cfg.toolName {
+	if strings.EqualFold(id, p.cfg.toolName) {
 		return compiledEntry{}, fmt.Errorf("activator: entry ID %q conflicts with %s", id, p.cfg.toolName)
 	}
-	if _, exists := p.entryByID[id]; exists {
-		return compiledEntry{}, fmt.Errorf("activator: duplicate entry ID %q", id)
+	lowerID := strings.ToLower(id)
+	if existingID, exists := p.entryIDByLower[lowerID]; exists {
+		return compiledEntry{}, duplicateEntryIDError(id, existingID)
 	}
 
 	raw.ID = id
@@ -274,14 +277,21 @@ func (p *Plugin) registerEntry(raw Entry) (compiledEntry, error) {
 	ce := compiledEntry{Entry: raw, toolNames: toolNames}
 	p.entries = append(p.entries, ce)
 	p.entryByID[id] = ce
-	p.entryByLower[strings.ToLower(id)] = id
+	p.entryIDByLower[lowerID] = id
 	if lowerName := strings.ToLower(strings.TrimSpace(raw.Name)); lowerName != "" {
-		if _, exists := p.entryByLower[lowerName]; !exists {
-			p.entryByLower[lowerName] = id
+		if !slices.Contains(p.entriesByLowerName[lowerName], id) {
+			p.entriesByLowerName[lowerName] = append(p.entriesByLowerName[lowerName], id)
 		}
 	}
 	p.allEntryTools = append(p.allEntryTools, cleanTools...)
 	return ce, nil
+}
+
+func duplicateEntryIDError(id, existingID string) error {
+	if id == existingID {
+		return fmt.Errorf("activator: duplicate entry ID %q", id)
+	}
+	return fmt.Errorf("activator: duplicate entry ID %q (conflicts with %q)", id, existingID)
 }
 
 func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.Tool, []string, error) {
@@ -480,8 +490,12 @@ func (p *Plugin) resolveIdentifier(raw string) (string, bool) {
 	if _, ok := p.entryByID[trimmed]; ok {
 		return trimmed, true
 	}
-	if id, ok := p.entryByLower[strings.ToLower(trimmed)]; ok {
+	lower := strings.ToLower(trimmed)
+	if id, ok := p.entryIDByLower[lower]; ok {
 		return id, true
+	}
+	if matches := p.entriesByLowerName[lower]; len(matches) == 1 {
+		return matches[0], true
 	}
 	if matches := p.entriesByTool[trimmed]; len(matches) == 1 {
 		return matches[0], true
