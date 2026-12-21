@@ -173,128 +173,136 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 	)
 
 	for _, raw := range entries {
-		if raw.sourcePlugin != nil {
-			if v, ok := raw.sourcePlugin.(plugin.Validator); ok {
-				if err := v.Validate(); err != nil {
-					p.err = err
-					return p
-				}
-			}
-			if raw.Instructions == "" {
-				if pp, ok := raw.sourcePlugin.(plugin.PromptProvider); ok && pp.Prompt() != nil {
-					parts, err := pp.Prompt().Build(context.Background())
-					if err != nil {
-						p.err = err
-						return p
-					}
-					inst, err := prompt.JoinText(parts)
-					if err != nil {
-						p.err = err
-						return p
-					}
-					raw.Instructions = inst
-				}
-			}
-			subPlugins = append(subPlugins, raw.sourcePlugin)
-		}
-
-		id := strings.TrimSpace(raw.ID)
-		if id == "" {
-			p.err = errors.New("activator: entry ID must not be empty")
+		hydrated, sub, err := hydrateSourcePlugin(raw)
+		if err != nil {
+			p.err = err
 			return p
 		}
-		if id == ToolActivateToolsName {
-			p.err = fmt.Errorf("activator: entry ID %q conflicts with %s", id, ToolActivateToolsName)
+		if sub != nil {
+			subPlugins = append(subPlugins, sub)
+		}
+		ce, err := p.registerEntry(hydrated)
+		if err != nil {
+			p.err = err
 			return p
 		}
-		if _, exists := p.entryByID[id]; exists {
-			p.err = fmt.Errorf("activator: duplicate entry ID %q", id)
-			return p
-		}
-
-		raw.ID = id
-		if strings.TrimSpace(raw.Name) == "" {
-			raw.Name = id
-		}
-
-		var (
-			cleanTools []tools.Tool
-			toolNames  []string
-		)
-		for _, t := range raw.Tools {
-			if t == nil {
-				continue
-			}
-			specName := strings.TrimSpace(t.Spec().Name)
-			if specName == "" {
-				p.err = fmt.Errorf("activator: entry %q contains a tool with empty Name", id)
-				return p
-			}
-			if specName == ToolActivateToolsName {
-				p.err = fmt.Errorf("activator: entry %q tool %q conflicts with %s", id, specName, ToolActivateToolsName)
-				return p
-			}
-			if owner, taken := p.gatedToolOwner[specName]; taken && owner != id {
-				p.err = fmt.Errorf("activator: tool %q is claimed by both %q and %q", specName, owner, id)
-				return p
-			}
-			scopedTool := tools.DefaultScheduleScope(t, id)
-			p.gatedToolOwner[specName] = id
-			cleanTools = append(cleanTools, scopedTool)
-			if !slices.Contains(toolNames, specName) {
-				toolNames = append(toolNames, specName)
-				p.entriesByTool[specName] = append(p.entriesByTool[specName], id)
-			}
-		}
-		if len(cleanTools) == 0 {
-			p.err = fmt.Errorf("activator: entry %q must declare at least one tool", id)
-			return p
-		}
-		raw.Tools = cleanTools
-
-		ce := compiledEntry{Entry: raw, toolNames: toolNames}
-		p.entries = append(p.entries, ce)
-		p.entryByID[id] = ce
-		p.entryByLower[strings.ToLower(id)] = id
-		if lowerName := strings.ToLower(strings.TrimSpace(raw.Name)); lowerName != "" {
-			if _, exists := p.entryByLower[lowerName]; !exists {
-				p.entryByLower[lowerName] = id
-			}
-		}
-		p.allEntryTools = append(p.allEntryTools, cleanTools...)
-		xmlEntries = append(xmlEntries, raw)
+		xmlEntries = append(xmlEntries, ce.Entry)
 	}
 
 	if len(p.entries) > 0 {
-		var sections []string
-		if inst := strings.TrimSpace(cfg.systemInstruction); inst != "" {
-			sections = append(sections, inst)
-		}
-		sections = append(sections, FormatEntriesAsXML(xmlEntries))
-		p.instruction = strings.Join(sections, "\n\n")
+		p.instruction = buildSystemInstruction(cfg.systemInstruction, xmlEntries)
 	}
-
 	if len(subPlugins) > 0 {
 		p.policy = plugin.CollectPolicy(nil, subPlugins)
-		if hooks := plugin.CollectHooks(nil, subPlugins); len(hooks) == 1 {
-			p.hook = hooks[0]
-		} else if len(hooks) > 1 {
-			wrapped := plugin.New("activator-hooks", hooksToOptions(hooks)...)
-			if hp, ok := wrapped.(plugin.HookProvider); ok {
-				p.hook = hp.Hook()
-			}
-		}
+		p.hook = plugin.ChainHooks(plugin.CollectHooks(nil, subPlugins)...)
 	}
-
 	return p
 }
 
-func hooksToOptions(hooks []hook.Hook) []plugin.Option {
-	opts := make([]plugin.Option, 0, len(hooks))
-	for _, h := range hooks {
-		opts = append(opts, plugin.WithHook(h))
+func hydrateSourcePlugin(raw Entry) (Entry, plugin.Plugin, error) {
+	if raw.sourcePlugin == nil {
+		return raw, nil, nil
 	}
-	return opts
+	if v, ok := raw.sourcePlugin.(plugin.Validator); ok {
+		if err := v.Validate(); err != nil {
+			return Entry{}, nil, err
+		}
+	}
+	if raw.Instructions != "" {
+		return raw, raw.sourcePlugin, nil
+	}
+	pp, ok := raw.sourcePlugin.(plugin.PromptProvider)
+	if !ok || pp.Prompt() == nil {
+		return raw, raw.sourcePlugin, nil
+	}
+	parts, err := pp.Prompt().Build(context.Background())
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	inst, err := prompt.JoinText(parts)
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	raw.Instructions = inst
+	return raw, raw.sourcePlugin, nil
+}
+
+func (p *Plugin) registerEntry(raw Entry) (compiledEntry, error) {
+	id := strings.TrimSpace(raw.ID)
+	if id == "" {
+		return compiledEntry{}, errors.New("activator: entry ID must not be empty")
+	}
+	if id == ToolActivateToolsName {
+		return compiledEntry{}, fmt.Errorf("activator: entry ID %q conflicts with %s", id, ToolActivateToolsName)
+	}
+	if _, exists := p.entryByID[id]; exists {
+		return compiledEntry{}, fmt.Errorf("activator: duplicate entry ID %q", id)
+	}
+
+	raw.ID = id
+	if strings.TrimSpace(raw.Name) == "" {
+		raw.Name = id
+	}
+
+	cleanTools, toolNames, err := p.registerEntryTools(id, raw.Tools)
+	if err != nil {
+		return compiledEntry{}, err
+	}
+	raw.Tools = cleanTools
+
+	ce := compiledEntry{Entry: raw, toolNames: toolNames}
+	p.entries = append(p.entries, ce)
+	p.entryByID[id] = ce
+	p.entryByLower[strings.ToLower(id)] = id
+	if lowerName := strings.ToLower(strings.TrimSpace(raw.Name)); lowerName != "" {
+		if _, exists := p.entryByLower[lowerName]; !exists {
+			p.entryByLower[lowerName] = id
+		}
+	}
+	p.allEntryTools = append(p.allEntryTools, cleanTools...)
+	return ce, nil
+}
+
+func (p *Plugin) registerEntryTools(id string, rawTools []tools.Tool) ([]tools.Tool, []string, error) {
+	var (
+		cleanTools []tools.Tool
+		toolNames  []string
+	)
+	for _, t := range rawTools {
+		if t == nil {
+			continue
+		}
+		specName := strings.TrimSpace(t.Spec().Name)
+		if specName == "" {
+			return nil, nil, fmt.Errorf("activator: entry %q contains a tool with empty Name", id)
+		}
+		if specName == ToolActivateToolsName {
+			return nil, nil, fmt.Errorf("activator: entry %q tool %q conflicts with %s", id, specName, ToolActivateToolsName)
+		}
+		if owner, taken := p.gatedToolOwner[specName]; taken && owner != id {
+			return nil, nil, fmt.Errorf("activator: tool %q is claimed by both %q and %q", specName, owner, id)
+		}
+		scopedTool := tools.DefaultScheduleScope(t, id)
+		p.gatedToolOwner[specName] = id
+		cleanTools = append(cleanTools, scopedTool)
+		if !slices.Contains(toolNames, specName) {
+			toolNames = append(toolNames, specName)
+			p.entriesByTool[specName] = append(p.entriesByTool[specName], id)
+		}
+	}
+	if len(cleanTools) == 0 {
+		return nil, nil, fmt.Errorf("activator: entry %q must declare at least one tool", id)
+	}
+	return cleanTools, toolNames, nil
+}
+
+func buildSystemInstruction(systemInstruction string, entries []Entry) string {
+	catalog := FormatEntriesAsXML(entries)
+	inst := strings.TrimSpace(systemInstruction)
+	if inst == "" {
+		return catalog
+	}
+	return inst + "\n\n" + catalog
 }
 
 // Name returns PluginName ("activator").
@@ -316,43 +324,49 @@ func (p *Plugin) NewRun(ctx context.Context) (plugin.Plugin, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
-	hasRunner := false
-	for _, raw := range p.rawEntries {
-		if _, ok := raw.sourcePlugin.(plugin.Runner); ok {
-			hasRunner = true
-			break
-		}
-	}
-	if !hasRunner {
+	if !hasRunnerEntry(p.rawEntries) {
 		return p, nil
 	}
 	runEntries := make([]Entry, len(p.rawEntries))
 	for i, raw := range p.rawEntries {
-		if r, ok := raw.sourcePlugin.(plugin.Runner); ok {
-			inst, err := r.NewRun(ctx)
-			if err != nil {
-				return nil, err
-			}
-			desc := raw.Description
-			instructions := raw.Instructions
-			name := raw.Name
-			id := raw.ID
-			rebuilt := EntryFromPlugin(inst, desc)
-			rebuilt.ID = id
-			rebuilt.Name = name
-			if instructions != "" {
-				rebuilt.Instructions = instructions
-			}
-			runEntries[i] = rebuilt
-		} else {
-			runEntries[i] = raw
+		entry, err := startEntryRun(ctx, raw)
+		if err != nil {
+			return nil, err
 		}
+		runEntries[i] = entry
 	}
 	compiled := compilePlugin(runEntries, p.cfg)
 	if compiled.err != nil {
 		return nil, compiled.err
 	}
 	return compiled, nil
+}
+
+func hasRunnerEntry(entries []Entry) bool {
+	for _, raw := range entries {
+		if _, ok := raw.sourcePlugin.(plugin.Runner); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func startEntryRun(ctx context.Context, raw Entry) (Entry, error) {
+	r, ok := raw.sourcePlugin.(plugin.Runner)
+	if !ok {
+		return raw, nil
+	}
+	inst, err := r.NewRun(ctx)
+	if err != nil {
+		return Entry{}, err
+	}
+	rebuilt := EntryFromPlugin(inst, raw.Description)
+	rebuilt.ID = raw.ID
+	rebuilt.Name = raw.Name
+	if raw.Instructions != "" {
+		rebuilt.Instructions = raw.Instructions
+	}
+	return rebuilt, nil
 }
 
 // Merge combines two activator.Plugin registrations (such as base + Fork).

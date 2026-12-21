@@ -66,17 +66,21 @@ func StartRun(ctx context.Context, plugins []Plugin) ([]Plugin, error) {
 	}
 	active := make([]Plugin, len(plugins))
 	for i, p := range plugins {
-		if r, ok := p.(Runner); ok {
-			instance, err := r.NewRun(ctx)
-			if err != nil {
-				return nil, err
-			}
-			active[i] = instance
-		} else {
-			active[i] = p
+		instance, err := startSingleRun(ctx, p)
+		if err != nil {
+			return nil, err
 		}
+		active[i] = instance
 	}
 	return active, nil
+}
+
+func startSingleRun(ctx context.Context, p Plugin) (Plugin, error) {
+	r, ok := p.(Runner)
+	if !ok {
+		return p, nil
+	}
+	return r.NewRun(ctx)
 }
 
 // CollectPrompts gathers non-nil prompt builders contributed by plugins in order.
@@ -289,21 +293,96 @@ type dynamicChainedResolver struct {
 func (c dynamicChainedResolver) ListTurn(ctx context.Context) ([]tools.Tool, error) {
 	var out []tools.Tool
 	for _, r := range c.resolvers {
-		var (
-			ts  []tools.Tool
-			err error
-		)
-		if dyn, ok := r.(tools.DynamicResolver); ok {
-			ts, err = dyn.ListTurn(ctx)
-		} else {
-			ts, err = r.List(ctx)
-		}
+		ts, err := listResolverTurn(ctx, r)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, ts...)
 	}
 	return out, nil
+}
+
+func listResolverTurn(ctx context.Context, r tools.Resolver) ([]tools.Tool, error) {
+	if dyn, ok := r.(tools.DynamicResolver); ok {
+		return dyn.ListTurn(ctx)
+	}
+	return r.List(ctx)
+}
+
+// ChainHooks combines zero or more hook.Hooks into a single Hook executed in order.
+func ChainHooks(hooks ...hook.Hook) hook.Hook {
+	nonNil := make([]hook.Hook, 0, len(hooks))
+	for _, h := range hooks {
+		if h != nil {
+			nonNil = append(nonNil, h)
+		}
+	}
+	switch len(nonNil) {
+	case 0:
+		return nil
+	case 1:
+		return nonNil[0]
+	default:
+		return compositeHook{hooks: nonNil}
+	}
+}
+
+type compositeHook struct {
+	hooks []hook.Hook
+}
+
+func (c compositeHook) BeforeModel(ctx context.Context, req *model.Request) error {
+	for _, h := range c.hooks {
+		if err := h.BeforeModel(ctx, req); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c compositeHook) AfterModel(ctx context.Context, req *model.Request, resp *model.Response, callErr error) error {
+	for _, h := range c.hooks {
+		if err := h.AfterModel(ctx, req, resp, callErr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c compositeHook) BeforeTool(ctx context.Context, call *hook.ToolCall) error {
+	for _, h := range c.hooks {
+		if err := h.BeforeTool(ctx, call); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c compositeHook) AfterTool(ctx context.Context, call *hook.ToolCall, res *tools.Result, callErr error) error {
+	for _, h := range c.hooks {
+		if err := h.AfterTool(ctx, call, res, callErr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c compositeHook) BeforeTurn(ctx context.Context, t *hook.Turn) error {
+	for _, h := range c.hooks {
+		if err := h.BeforeTurn(ctx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c compositeHook) AfterTurn(ctx context.Context, t *hook.Turn, summary *hook.TurnSummary, turnErr error) error {
+	for _, h := range c.hooks {
+		if err := h.AfterTurn(ctx, t, summary, turnErr); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type scopedResolver struct {

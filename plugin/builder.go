@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/go-kratos/blades/hook"
-	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
@@ -70,11 +69,7 @@ func WithResolver(r tools.Resolver) Option {
 		if r == nil {
 			return
 		}
-		if p.resolver == nil {
-			p.resolver = r
-		} else {
-			p.resolver = ChainResolvers(p.resolver, r)
-		}
+		p.resolver = ChainResolvers(p.resolver, r)
 	}
 }
 
@@ -158,14 +153,7 @@ func (p *declarativePlugin) Policy() policy.Policy {
 }
 
 func (p *declarativePlugin) Hook() hook.Hook {
-	switch len(p.hooks) {
-	case 0:
-		return nil
-	case 1:
-		return p.hooks[0]
-	default:
-		return chainHooks(p.hooks)
-	}
+	return ChainHooks(p.hooks...)
 }
 
 func (p *declarativePlugin) PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error) {
@@ -173,68 +161,4 @@ func (p *declarativePlugin) PlanTurn(ctx context.Context, turn TurnContext) (Tur
 		return TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
 	}
 	return p.turnPlanner.PlanTurn(ctx, turn)
-}
-
-type compositeHook struct {
-	hooks []hook.Hook
-}
-
-func chainHooks(hooks []hook.Hook) hook.Hook {
-	cp := make([]hook.Hook, len(hooks))
-	copy(cp, hooks)
-	return compositeHook{hooks: cp}
-}
-
-func (c compositeHook) BeforeModel(ctx context.Context, req *model.Request) error {
-	for _, h := range c.hooks {
-		if err := h.BeforeModel(ctx, req); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c compositeHook) AfterModel(ctx context.Context, req *model.Request, resp *model.Response, callErr error) error {
-	for _, h := range c.hooks {
-		if err := h.AfterModel(ctx, req, resp, callErr); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c compositeHook) BeforeTool(ctx context.Context, call *hook.ToolCall) error {
-	for _, h := range c.hooks {
-		if err := h.BeforeTool(ctx, call); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c compositeHook) AfterTool(ctx context.Context, call *hook.ToolCall, res *tools.Result, callErr error) error {
-	for _, h := range c.hooks {
-		if err := h.AfterTool(ctx, call, res, callErr); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c compositeHook) BeforeTurn(ctx context.Context, t *hook.Turn) error {
-	for _, h := range c.hooks {
-		if err := h.BeforeTurn(ctx, t); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c compositeHook) AfterTurn(ctx context.Context, t *hook.Turn, summary *hook.TurnSummary, turnErr error) error {
-	for _, h := range c.hooks {
-		if err := h.AfterTurn(ctx, t, summary, turnErr); err != nil {
-			return err
-		}
-	}
-	return nil
 }

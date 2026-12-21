@@ -127,7 +127,8 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 				Path string `json:"path"`
 			}
 			_ = json.Unmarshal(input, &args)
-			if args.Path == "/a.txt" {
+			switch args.Path {
+			case "/a.txt":
 				if activeOnPathA.Add(1) > 1 {
 					overlapFailure.Store(true)
 				}
@@ -141,7 +142,7 @@ func TestAgentToolWaveLaneSchedulingOrderedAndSerializeBy(t *testing.T) {
 				pathAOrder = append(pathAOrder, "write:/a.txt")
 				mu.Unlock()
 				activeOnPathA.Add(-1)
-			} else if args.Path == "/b.txt" {
+			case "/b.txt":
 				closeOnce.Do(func() { close(pathBStarted) })
 			}
 			return tools.TextResult("wrote " + args.Path), nil
