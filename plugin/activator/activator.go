@@ -578,7 +578,7 @@ func (p *Plugin) restorableEntries(parts []content.Part) []string {
 		}
 		for _, item := range out.Activated {
 			entry, exists := p.entryByID[item.ID]
-			if !exists || !slices.Equal(item.Tools, entry.toolNames) {
+			if !exists {
 				continue
 			}
 			ids = append(ids, entry.ID)

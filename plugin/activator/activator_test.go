@@ -234,3 +234,44 @@ func TestActivatorAmbiguousDisplayNameDoesNotGuess(t *testing.T) {
 	assert.Contains(t, text, `"id":"lin"`)
 	assert.NotContains(t, text, `"id":"gh-enterprise"`)
 }
+
+func TestActivatorResumesWhenEntryToolListEvolves(t *testing.T) {
+	t.Parallel()
+
+	p := activator.NewPlugin([]activator.Entry{
+		{
+			ID:   "github",
+			Name: "GitHub",
+			Tools: []tools.Tool{
+				dummyTool{name: "gh_pr_list"},
+				dummyTool{name: "gh_pr_merge"},
+			},
+		},
+	})
+	require.NoError(t, p.Validate())
+
+	carriedHistory := []*model.Message{
+		{Role: model.RoleAssistant, Parts: []content.Part{
+			content.ToolUse{ID: "act_old", Name: activator.ToolActivateToolsName, Input: json.RawMessage(`{"identifiers":["github"],"reason":"resume"}`)},
+		}},
+		{Role: model.RoleTool, Parts: []content.Part{
+			content.ToolResult{
+				ID:   "act_old",
+				Name: activator.ToolActivateToolsName,
+				Parts: []content.Part{
+					content.Text{Text: `{"activated":[{"id":"github","name":"GitHub","tools":["gh_pr_list"]}]}`},
+				},
+			},
+		}},
+	}
+
+	plan, err := p.PlanTurn(context.Background(), plugin.TurnContext{
+		Messages: carriedHistory,
+		Tools:    p.Tools(),
+	})
+	require.NoError(t, err)
+	require.Len(t, plan.Tools, 3)
+	require.Len(t, plan.Anchors.Anchors, 1)
+	assert.Equal(t, "act_old", plan.Anchors.Anchors[0].AfterToolCallID)
+	assert.Equal(t, []string{"gh_pr_list", "gh_pr_merge"}, plan.Anchors.Anchors[0].ToolNames)
+}
