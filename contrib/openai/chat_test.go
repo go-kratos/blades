@@ -46,7 +46,7 @@ func TestChatToolInputJSONRepairConfiguration(t *testing.T) {
 func TestToChatCompletionParamsAssistantRole(t *testing.T) {
 	t.Parallel()
 
-	provider := &chatModel{model: "gpt-test"}
+	provider := NewChat("gpt-test").(*chatModel)
 	req := &model.Request{
 		Messages: []*model.Message{
 			{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
@@ -73,7 +73,7 @@ func TestToChatCompletionParamsAssistantRole(t *testing.T) {
 func TestToChatCompletionParamsPreservesToolMessageTextParts(t *testing.T) {
 	t.Parallel()
 
-	provider := &chatModel{model: "gpt-test"}
+	provider := NewChat("gpt-test").(*chatModel)
 	req := &model.Request{
 		Messages: []*model.Message{
 			{
@@ -608,7 +608,7 @@ data: [DONE]
 func TestGenerateRejectsNilRequest(t *testing.T) {
 	t.Parallel()
 
-	provider := &chatModel{model: "gpt-test"}
+	provider := NewChat("gpt-test").(*chatModel)
 	_, err := provider.Generate(context.Background(), nil)
 	if err == nil {
 		t.Fatal("Generate returned nil error")

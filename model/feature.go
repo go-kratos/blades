@@ -23,6 +23,22 @@ const (
 	FeatureInlineToolsSearch = "InlineToolsSearch"
 )
 
+// Features evaluates whether named provider feature gates are enabled.
+type Features interface {
+	Enabled(name string) bool
+}
+
+var _ Features = (*feature.Registry)(nil)
+
+type disabledFeatures struct{}
+
+func (disabledFeatures) Enabled(string) bool { return false }
+
+// DisabledFeatures returns a default Features implementation with all gates disabled.
+func DisabledFeatures() Features {
+	return disabledFeatures{}
+}
+
 // FeatureSpec describes a feature gate that a provider registers on its own feature.Registry.
 type FeatureSpec struct {
 	Name        string
@@ -57,6 +73,25 @@ var (
 		Description: "Declare anchored tools inline via synthetic client tool_search items",
 	}
 )
+
+// NewFeatures creates an isolated Features evaluator for specs with gates applied.
+// When no gate overrides are supplied and all specs default to false, DisabledFeatures()
+// is returned as the zero-allocation default implementation.
+func NewFeatures(gates map[string]bool, specs ...FeatureSpec) Features {
+	if len(gates) == 0 && allSpecsDisabledByDefault(specs) {
+		return DisabledFeatures()
+	}
+	return NewFeatureRegistry(gates, specs...)
+}
+
+func allSpecsDisabledByDefault(specs []FeatureSpec) bool {
+	for _, s := range specs {
+		if s.Default {
+			return false
+		}
+	}
+	return true
+}
 
 // NewFeatureRegistry creates an isolated *feature.Registry populated with specs
 // and applies gates for registered feature names (ignoring unknown names so a

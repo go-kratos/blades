@@ -14,7 +14,6 @@ import (
 	"github.com/go-kratos/blades/jsonrepair"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
-	"github.com/go-kratos/feature"
 )
 
 const inlineToolsBetaHeader = "inline-tools-2026-09-15"
@@ -128,7 +127,7 @@ func NewModel(modelName string, opts ...ModelOption) model.Provider {
 		model:    modelName,
 		config:   config,
 		client:   anthropic.NewClient(sdkOpts...),
-		features: model.NewFeatureRegistry(config.Features, claudeFeatures...),
+		features: model.NewFeatures(config.Features, claudeFeatures...),
 	}
 }
 
@@ -137,7 +136,7 @@ type Claude struct {
 	model    string
 	config   Config
 	client   anthropic.Client
-	features *feature.Registry
+	features model.Features
 }
 
 var _ model.Provider = (*Claude)(nil)
@@ -218,14 +217,6 @@ func (m *Claude) Stream(ctx context.Context, req *model.Request) iter.Seq2[*mode
 	}
 }
 
-func (m *Claude) promptCacheEnabled() bool {
-	return m.config.CacheControl || (m.features != nil && m.features.Enabled(model.FeaturePromptCache))
-}
-
-func (m *Claude) inlineToolsEnabled() bool {
-	return m.features != nil && m.features.Enabled(model.FeatureInlineTools)
-}
-
 // toClaudeParams converts Blades model requests and options to Claude MessageNewParams.
 func (m *Claude) toClaudeParams(req *model.Request) (*anthropic.MessageNewParams, error) {
 	params, _, err := m.toClaudeRequest(req)
@@ -262,7 +253,7 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 	if req != nil {
 		mergedOpts = model.MergeOptions(m.config.ModelOptions, req.Options)
 	}
-	cachingEnabled := m.promptCacheEnabled()
+	cachingEnabled := m.config.CacheControl || m.features.Enabled(model.FeaturePromptCache)
 	var cacheBreakpoints claudeCacheBreakpoints
 	if cachingEnabled {
 		cacheBreakpoints = resolveClaudeCacheBreakpoints(mergedOpts)
@@ -275,7 +266,7 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 			byMsgIndex map[int][]model.ResolvedToolAnchor
 			notice     string
 		)
-		if m.inlineToolsEnabled() {
+		if m.features.Enabled(model.FeatureInlineTools) {
 			anchorReq := *req
 			anchorReq.Options = mergedOpts
 			toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)

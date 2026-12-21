@@ -15,6 +15,19 @@ func TestFeatureImportDoesNotRegisterGlobalCommandLineFlag(t *testing.T) {
 	assert.Nil(t, flag.CommandLine.Lookup("feature-gates"))
 }
 
+func TestDisabledAndNewFeaturesDefault(t *testing.T) {
+	t.Parallel()
+
+	def := NewFeatures(nil, PromptCacheFeatureSpec, InlineToolsFeatureSpec)
+	assert.Equal(t, DisabledFeatures(), def)
+	assert.False(t, def.Enabled(FeaturePromptCache))
+	assert.False(t, def.Enabled(FeatureInlineTools))
+
+	enabled := NewFeatures(map[string]bool{FeatureInlineTools: true}, PromptCacheFeatureSpec, InlineToolsFeatureSpec)
+	assert.False(t, enabled.Enabled(FeaturePromptCache))
+	assert.True(t, enabled.Enabled(FeatureInlineTools))
+}
+
 func TestNewFeatureRegistryIsolationAndMetadata(t *testing.T) {
 	t.Parallel()
 

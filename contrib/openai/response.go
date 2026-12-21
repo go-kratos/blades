@@ -13,7 +13,6 @@ import (
 	"github.com/go-kratos/blades/jsonrepair"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
-	"github.com/go-kratos/feature"
 	openai "github.com/openai/openai-go/v3"
 	sdkoption "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
@@ -154,7 +153,7 @@ func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 		model:    modelName,
 		config:   config,
 		client:   openai.NewClient(sdkOpts...),
-		features: model.NewFeatureRegistry(config.Features, responsesFeatures...),
+		features: model.NewFeatures(config.Features, responsesFeatures...),
 	}
 }
 
@@ -163,7 +162,7 @@ type responseModel struct {
 	model    string
 	config   ResponsesConfig
 	client   openai.Client
-	features *feature.Registry
+	features model.Features
 }
 
 var _ model.Provider = (*responseModel)(nil)
@@ -219,18 +218,6 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 	}
 }
 
-func (m *responseModel) promptCacheEnabled() bool {
-	return m.features != nil && m.features.Enabled(model.FeaturePromptCache)
-}
-
-func (m *responseModel) inlineToolsEnabled() bool {
-	return m.features != nil && m.features.Enabled(model.FeatureInlineTools)
-}
-
-func (m *responseModel) inlineToolsSearchEnabled() bool {
-	return m.features != nil && m.features.Enabled(model.FeatureInlineToolsSearch)
-}
-
 // toResponseParams converts a generic model request into Responses API params.
 func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.ResponseNewParams, error) {
 	if req == nil {
@@ -243,8 +230,8 @@ func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.
 		byMsgIndex map[int][]model.ResolvedToolAnchor
 		notice     string
 	)
-	useSearch := m.inlineToolsSearchEnabled()
-	useInline := m.inlineToolsEnabled()
+	useSearch := m.features.Enabled(model.FeatureInlineToolsSearch)
+	useInline := m.features.Enabled(model.FeatureInlineTools)
 	if useSearch || useInline {
 		anchorReq := *req
 		anchorReq.Options = mergedOpts
@@ -287,7 +274,7 @@ func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.
 		params.SetExtraFields(m.config.ExtraFields)
 	}
 	applyResponseOptions(&params, mergedOpts)
-	if m.promptCacheEnabled() {
+	if m.features.Enabled(model.FeaturePromptCache) {
 		if key := cacheKeyFromOptions(mergedOpts); key != "" {
 			params.PromptCacheKey = param.NewOpt(key)
 		}

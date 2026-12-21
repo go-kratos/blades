@@ -476,7 +476,7 @@ func responseWithToolArguments(arguments string) *responses.Response {
 func TestResponseGenerateRejectsNilRequest(t *testing.T) {
 	t.Parallel()
 
-	provider := &responseModel{model: "gpt-test"}
+	provider := NewResponses("gpt-test")
 	_, err := provider.Generate(context.Background(), nil)
 	if !errors.Is(err, ErrResponseRequestNil) {
 		t.Fatalf("Generate error = %v, want %v", err, ErrResponseRequestNil)

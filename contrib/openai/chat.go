@@ -14,7 +14,6 @@ import (
 	"github.com/go-kratos/blades/jsonrepair"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
-	"github.com/go-kratos/feature"
 	openai "github.com/openai/openai-go/v3"
 	sdkoption "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
@@ -138,7 +137,7 @@ func NewChat(modelName string, opts ...ChatOption) model.Provider {
 		model:    modelName,
 		config:   config,
 		client:   openai.NewClient(sdkOpts...),
-		features: model.NewFeatureRegistry(config.Features, chatFeatures...),
+		features: model.NewFeatures(config.Features, chatFeatures...),
 	}
 }
 
@@ -147,7 +146,7 @@ type chatModel struct {
 	model    string
 	config   ChatConfig
 	client   openai.Client
-	features *feature.Registry
+	features model.Features
 }
 
 var _ model.Provider = (*chatModel)(nil)
@@ -202,14 +201,6 @@ func (m *chatModel) Stream(ctx context.Context, req *model.Request) iter.Seq2[*m
 	}
 }
 
-func (m *chatModel) promptCacheEnabled() bool {
-	return m.features != nil && m.features.Enabled(model.FeaturePromptCache)
-}
-
-func (m *chatModel) inlineToolsEnabled() bool {
-	return m.features != nil && m.features.Enabled(model.FeatureInlineTools)
-}
-
 // toChatCompletionParams converts a generic model request into OpenAI params.
 func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request) (openai.ChatCompletionNewParams, error) {
 	if req == nil {
@@ -222,7 +213,7 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 		byMsgIndex map[int][]model.ResolvedToolAnchor
 		notice     string
 	)
-	if m.inlineToolsEnabled() {
+	if m.features.Enabled(model.FeatureInlineTools) {
 		anchorReq := *req
 		anchorReq.Options = mergedOpts
 		toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
@@ -263,7 +254,7 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 		params.SetExtraFields(m.config.ExtraFields)
 	}
 	applyModelOptions(&params, mergedOpts)
-	if m.promptCacheEnabled() {
+	if m.features.Enabled(model.FeaturePromptCache) {
 		if key := cacheKeyFromOptions(mergedOpts); key != "" {
 			params.PromptCacheKey = param.NewOpt(key)
 		}

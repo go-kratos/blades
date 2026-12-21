@@ -321,7 +321,7 @@ func TestStreamRejectsInvalidToolInputAtEOFWhenRepairDisabled(t *testing.T) {
 func TestToClaudeParamsAssistantRole(t *testing.T) {
 	t.Parallel()
 
-	provider := &Claude{model: "claude-test"}
+	provider := NewModel("claude-test").(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		Messages: []*model.Message{
 			{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
@@ -345,7 +345,7 @@ func TestToClaudeParamsAssistantRole(t *testing.T) {
 func TestToClaudeParamsImageParts(t *testing.T) {
 	t.Parallel()
 
-	provider := &Claude{model: "claude-test"}
+	provider := NewModel("claude-test").(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		Messages: []*model.Message{{
 			Role: model.RoleUser,
@@ -426,7 +426,7 @@ func countCacheControlTags(messages []anthropic.MessageParam) int {
 func TestCacheControlDisabledByDefault(t *testing.T) {
 	t.Parallel()
 
-	provider := &Claude{model: "claude-test"}
+	provider := NewModel("claude-test").(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		Messages: []*model.Message{
 			{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
@@ -443,7 +443,7 @@ func TestCacheControlDisabledByDefault(t *testing.T) {
 func TestCacheControlStampsLastMessageBlock(t *testing.T) {
 	t.Parallel()
 
-	provider := &Claude{model: "claude-test", config: Config{CacheControl: true}}
+	provider := NewModel("claude-test", WithConfig(Config{CacheControl: true})).(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		Messages: []*model.Message{
 			{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "turn 1"}}},
@@ -468,7 +468,7 @@ func TestCacheControlStampsLastMessageBlock(t *testing.T) {
 func TestCacheControlStampsLastSystemBlock(t *testing.T) {
 	t.Parallel()
 
-	provider := &Claude{model: "claude-test", config: Config{CacheControl: true}}
+	provider := NewModel("claude-test", WithConfig(Config{CacheControl: true})).(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		System:   "You are helpful.",
 		Messages: []*model.Message{{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hi"}}}},
@@ -510,7 +510,7 @@ func TestCacheControlStampsLastTool(t *testing.T) {
 func TestToClaudeParamsToolMessages(t *testing.T) {
 	t.Parallel()
 
-	provider := &Claude{model: "claude-test"}
+	provider := NewModel("claude-test").(*Claude)
 	params, err := provider.toClaudeParams(&model.Request{
 		Messages: []*model.Message{
 			{
