@@ -15,6 +15,21 @@ func TestFeatureImportDoesNotRegisterGlobalCommandLineFlag(t *testing.T) {
 	assert.Nil(t, flag.CommandLine.Lookup("feature-gates"))
 }
 
+func TestEnsureFeaturesCreatesAndIdempotentlyRegistersSpecs(t *testing.T) {
+	t.Parallel()
+
+	reg := EnsureFeatures(nil, PromptCacheFeatureSpec, InlineToolsFeatureSpec)
+	require.NotNil(t, reg)
+	assert.False(t, reg.Enabled(FeaturePromptCache))
+	assert.False(t, reg.Enabled(FeatureInlineTools))
+
+	require.NoError(t, reg.SetEnabled(FeatureInlineTools, true))
+	same := EnsureFeatures(reg, PromptCacheFeatureSpec, InlineToolsFeatureSpec, InlineToolsSearchFeatureSpec)
+	assert.Same(t, reg, same)
+	assert.True(t, same.Enabled(FeatureInlineTools))
+	assert.False(t, same.Enabled(FeatureInlineToolsSearch))
+}
+
 func TestFeatureRegistryIsolationAndParsing(t *testing.T) {
 	t.Parallel()
 

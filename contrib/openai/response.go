@@ -147,6 +147,12 @@ func WithResponsesFeatureRegistry(reg *feature.Registry) ResponsesOption {
 	}
 }
 
+var responsesFeatures = []model.FeatureSpec{
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
+	model.InlineToolsSearchFeatureSpec,
+}
+
 // NewResponses constructs an OpenAI Responses API provider. The API key is read
 // from the SDK default environment variables unless WithResponsesAPIKey is used.
 func NewResponses(modelName string, opts ...ResponsesOption) (model.Provider, error) {
@@ -154,28 +160,7 @@ func NewResponses(modelName string, opts ...ResponsesOption) (model.Provider, er
 	for _, opt := range opts {
 		opt(&config)
 	}
-	reg := config.FeatureRegistry
-	if reg == nil {
-		reg = feature.NewRegistry()
-	}
-	featPromptCache := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeaturePromptCache,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Enable Responses API prompt_cache_key mapping from model.CacheHint",
-	})
-	featInlineTools := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeatureInlineTools,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Declare anchored tools inline via Responses developer additional_tools items",
-	})
-	featInlineToolsSearch := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeatureInlineToolsSearch,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Declare anchored tools inline via synthetic client tool_search_call/tool_search_output items",
-	})
+	reg := model.EnsureFeatures(config.FeatureRegistry, responsesFeatures...)
 	for _, step := range config.featureSteps {
 		if err := step(reg); err != nil {
 			return nil, err
@@ -189,25 +174,19 @@ func NewResponses(modelName string, opts ...ResponsesOption) (model.Provider, er
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &responseModel{
-		model:                 modelName,
-		config:                config,
-		client:                openai.NewClient(sdkOpts...),
-		features:              reg,
-		featPromptCache:       featPromptCache,
-		featInlineTools:       featInlineTools,
-		featInlineToolsSearch: featInlineToolsSearch,
+		model:    modelName,
+		config:   config,
+		client:   openai.NewClient(sdkOpts...),
+		features: reg,
 	}, nil
 }
 
 // responseModel implements model.Provider for OpenAI Responses API models.
 type responseModel struct {
-	model                 string
-	config                ResponsesConfig
-	client                openai.Client
-	features              *feature.Registry
-	featPromptCache       *feature.Feature
-	featInlineTools       *feature.Feature
-	featInlineToolsSearch *feature.Feature
+	model    string
+	config   ResponsesConfig
+	client   openai.Client
+	features *feature.Registry
 }
 
 var _ model.Provider = (*responseModel)(nil)
@@ -264,15 +243,15 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 }
 
 func (m *responseModel) promptCacheEnabled() bool {
-	return m.featPromptCache != nil && m.featPromptCache.Enabled()
+	return m.features != nil && m.features.Enabled(model.FeaturePromptCache)
 }
 
 func (m *responseModel) inlineToolsEnabled() bool {
-	return m.featInlineTools != nil && m.featInlineTools.Enabled()
+	return m.features != nil && m.features.Enabled(model.FeatureInlineTools)
 }
 
 func (m *responseModel) inlineToolsSearchEnabled() bool {
-	return m.featInlineToolsSearch != nil && m.featInlineToolsSearch.Enabled()
+	return m.features != nil && m.features.Enabled(model.FeatureInlineToolsSearch)
 }
 
 // toResponseParams converts a generic model request into Responses API params.

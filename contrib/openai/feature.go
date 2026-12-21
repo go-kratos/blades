@@ -11,19 +11,6 @@ import (
 
 type featureStep func(*feature.Registry) error
 
-func ensureFeature(reg *feature.Registry, spec model.FeatureSpec) *feature.Feature {
-	var existing *feature.Feature
-	reg.Visit(func(f *feature.Feature) {
-		if f.Name() == spec.Name {
-			existing = f
-		}
-	})
-	if existing != nil {
-		return existing
-	}
-	return model.MustRegisterFeature(reg, spec)
-}
-
 func cacheKeyFromOptions(opts []model.Option) string {
 	for _, opt := range opts {
 		if ch, ok := opt.(model.CacheHint); ok && ch.Key != "" {

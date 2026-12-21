@@ -125,17 +125,9 @@ func WithFeatureRegistry(reg *feature.Registry) ModelOption {
 	}
 }
 
-func ensureFeature(reg *feature.Registry, spec model.FeatureSpec) *feature.Feature {
-	var existing *feature.Feature
-	reg.Visit(func(f *feature.Feature) {
-		if f.Name() == spec.Name {
-			existing = f
-		}
-	})
-	if existing != nil {
-		return existing
-	}
-	return model.MustRegisterFeature(reg, spec)
+var claudeFeatures = []model.FeatureSpec{
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
 }
 
 // NewModel creates a Claude provider from model options.
@@ -144,22 +136,7 @@ func NewModel(modelName string, opts ...ModelOption) (model.Provider, error) {
 	for _, opt := range opts {
 		opt(&config)
 	}
-	reg := config.FeatureRegistry
-	if reg == nil {
-		reg = feature.NewRegistry()
-	}
-	featPromptCache := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeaturePromptCache,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Enable ephemeral cache_control breakpoints on system, tools, and messages",
-	})
-	featInlineTools := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeatureInlineTools,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Declare anchored tools inline via inline-tools-2026-09-15 system tool_addition blocks",
-	})
+	reg := model.EnsureFeatures(config.FeatureRegistry, claudeFeatures...)
 	for _, step := range config.featureSteps {
 		if err := step(reg); err != nil {
 			return nil, err
@@ -173,23 +150,19 @@ func NewModel(modelName string, opts ...ModelOption) (model.Provider, error) {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &Claude{
-		model:           modelName,
-		config:          config,
-		client:          anthropic.NewClient(sdkOpts...),
-		features:        reg,
-		featPromptCache: featPromptCache,
-		featInlineTools: featInlineTools,
+		model:    modelName,
+		config:   config,
+		client:   anthropic.NewClient(sdkOpts...),
+		features: reg,
 	}, nil
 }
 
 // Claude provides a unified interface for Claude API access.
 type Claude struct {
-	model           string
-	config          Config
-	client          anthropic.Client
-	features        *feature.Registry
-	featPromptCache *feature.Feature
-	featInlineTools *feature.Feature
+	model    string
+	config   Config
+	client   anthropic.Client
+	features *feature.Registry
 }
 
 var _ model.Provider = (*Claude)(nil)
@@ -271,11 +244,11 @@ func (m *Claude) Stream(ctx context.Context, req *model.Request) iter.Seq2[*mode
 }
 
 func (m *Claude) promptCacheEnabled() bool {
-	return m.config.CacheControl || (m.featPromptCache != nil && m.featPromptCache.Enabled())
+	return m.config.CacheControl || (m.features != nil && m.features.Enabled(model.FeaturePromptCache))
 }
 
 func (m *Claude) inlineToolsEnabled() bool {
-	return m.featInlineTools != nil && m.featInlineTools.Enabled()
+	return m.features != nil && m.features.Enabled(model.FeatureInlineTools)
 }
 
 // toClaudeParams converts Blades model requests and options to Claude MessageNewParams.

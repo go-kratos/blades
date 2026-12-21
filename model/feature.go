@@ -33,6 +33,52 @@ type FeatureSpec struct {
 	Description string
 }
 
+var (
+	// PromptCacheFeatureSpec is the standard FeatureSpec for FeaturePromptCache.
+	PromptCacheFeatureSpec = FeatureSpec{
+		Name:        FeaturePromptCache,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Enable provider-side prompt caching",
+	}
+
+	// InlineToolsFeatureSpec is the standard FeatureSpec for FeatureInlineTools.
+	InlineToolsFeatureSpec = FeatureSpec{
+		Name:        FeatureInlineTools,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Declare anchored tools inline inside the message stream",
+	}
+
+	// InlineToolsSearchFeatureSpec is the standard FeatureSpec for FeatureInlineToolsSearch.
+	InlineToolsSearchFeatureSpec = FeatureSpec{
+		Name:        FeatureInlineToolsSearch,
+		Default:     false,
+		Stage:       feature.StageAlpha,
+		Description: "Declare anchored tools inline via synthetic client tool_search items",
+	}
+)
+
+// EnsureFeatures returns reg (creating a new *feature.Registry when nil) with
+// every spec registered if not already present.
+func EnsureFeatures(reg *feature.Registry, specs ...FeatureSpec) *feature.Registry {
+	if reg == nil {
+		reg = feature.NewRegistry()
+	}
+	if len(specs) == 0 {
+		return reg
+	}
+	known := registeredFeatureNames(reg)
+	for _, spec := range specs {
+		if _, exists := known[spec.Name]; exists {
+			continue
+		}
+		MustRegisterFeature(reg, spec)
+		known[spec.Name] = struct{}{}
+	}
+	return reg
+}
+
 // RegisterFeature registers a single FeatureSpec onto reg and returns its handle.
 func RegisterFeature(reg *feature.Registry, spec FeatureSpec) (*feature.Feature, error) {
 	if reg == nil {

@@ -132,6 +132,11 @@ func WithChatFeatureRegistry(reg *feature.Registry) ChatOption {
 	}
 }
 
+var chatFeatures = []model.FeatureSpec{
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
+}
+
 // NewChat constructs an OpenAI chat provider. The API key is read
 // from the SDK default environment variables unless WithAPIKey is used.
 func NewChat(modelName string, opts ...ChatOption) (model.Provider, error) {
@@ -139,22 +144,7 @@ func NewChat(modelName string, opts ...ChatOption) (model.Provider, error) {
 	for _, opt := range opts {
 		opt(&config)
 	}
-	reg := config.FeatureRegistry
-	if reg == nil {
-		reg = feature.NewRegistry()
-	}
-	featPromptCache := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeaturePromptCache,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Enable Chat Completions prompt_cache_key mapping from model.CacheHint",
-	})
-	featInlineTools := ensureFeature(reg, model.FeatureSpec{
-		Name:        model.FeatureInlineTools,
-		Default:     false,
-		Stage:       feature.StageAlpha,
-		Description: "Declare anchored tools inline by appending <tools_added> blocks to anchored tool messages",
-	})
+	reg := model.EnsureFeatures(config.FeatureRegistry, chatFeatures...)
 	for _, step := range config.featureSteps {
 		if err := step(reg); err != nil {
 			return nil, err
@@ -168,23 +158,19 @@ func NewChat(modelName string, opts ...ChatOption) (model.Provider, error) {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &chatModel{
-		model:           modelName,
-		config:          config,
-		client:          openai.NewClient(sdkOpts...),
-		features:        reg,
-		featPromptCache: featPromptCache,
-		featInlineTools: featInlineTools,
+		model:    modelName,
+		config:   config,
+		client:   openai.NewClient(sdkOpts...),
+		features: reg,
 	}, nil
 }
 
 // chatModel implements model.Provider for OpenAI-compatible chat models.
 type chatModel struct {
-	model           string
-	config          ChatConfig
-	client          openai.Client
-	features        *feature.Registry
-	featPromptCache *feature.Feature
-	featInlineTools *feature.Feature
+	model    string
+	config   ChatConfig
+	client   openai.Client
+	features *feature.Registry
 }
 
 var _ model.Provider = (*chatModel)(nil)
@@ -240,11 +226,11 @@ func (m *chatModel) Stream(ctx context.Context, req *model.Request) iter.Seq2[*m
 }
 
 func (m *chatModel) promptCacheEnabled() bool {
-	return m.featPromptCache != nil && m.featPromptCache.Enabled()
+	return m.features != nil && m.features.Enabled(model.FeaturePromptCache)
 }
 
 func (m *chatModel) inlineToolsEnabled() bool {
-	return m.featInlineTools != nil && m.featInlineTools.Enabled()
+	return m.features != nil && m.features.Enabled(model.FeatureInlineTools)
 }
 
 // toChatCompletionParams converts a generic model request into OpenAI params.
