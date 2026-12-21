@@ -62,9 +62,7 @@ type Toolset struct {
 func NewToolset(skillList []Skill, opts ...ToolsetOption) (*Toolset, error) {
 	cfg := defaultToolsetConfig()
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
+		opt(&cfg)
 	}
 	return newToolsetWithConfig(skillList, cfg)
 }
@@ -139,27 +137,6 @@ func buildSkillToolsetInstruction(cfg toolsetConfig, skillList []Skill) string {
 	return header + "\n\n" + catalog
 }
 
-func (t *Toolset) listToolName() string {
-	if t == nil || t.cfg.listToolName == "" {
-		return DefaultListSkillsToolName
-	}
-	return t.cfg.listToolName
-}
-
-func (t *Toolset) loadToolName() string {
-	if t == nil || t.cfg.loadToolName == "" {
-		return DefaultLoadSkillToolName
-	}
-	return t.cfg.loadToolName
-}
-
-func (t *Toolset) loadResourceToolName() string {
-	if t == nil || t.cfg.loadResourceToolName == "" {
-		return DefaultLoadSkillResourceToolName
-	}
-	return t.cfg.loadResourceToolName
-}
-
 // Tools returns core skill tools with fresh disclosure state.
 func (t *Toolset) Tools() []tools.Tool {
 	return t.NewRuntime().Tools()
@@ -198,7 +175,7 @@ type listSkillsTool struct{ runtime *Runtime }
 
 func (t listSkillsTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        t.runtime.toolset.listToolName(),
+		Name:        t.runtime.toolset.cfg.listToolName,
 		Description: "List the skills available to this agent with their names and descriptions.",
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
@@ -235,7 +212,7 @@ type loadSkillTool struct{ runtime *Runtime }
 
 func (t loadSkillTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        t.runtime.toolset.loadToolName(),
+		Name:        t.runtime.toolset.cfg.loadToolName,
 		Description: "Load the complete instructions and resource index for one relevant skill.",
 		InputSchema: &jsonschema.Schema{
 			Type:     "object",
@@ -284,7 +261,7 @@ type loadSkillResourceTool struct {
 
 func (t loadSkillResourceTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
-		Name:        t.runtime.toolset.loadResourceToolName(),
+		Name:        t.runtime.toolset.cfg.loadResourceToolName,
 		Description: "Load a file referenced by a previously loaded skill.",
 		InputSchema: &jsonschema.Schema{
 			Type:     "object",
@@ -323,15 +300,21 @@ func (t loadSkillResourceTool) Handle(_ context.Context, input json.RawMessage) 
 	if !found {
 		return nil, newToolError("RESOURCE_NOT_FOUND", fmt.Sprintf("resource %q not found in skill %q", request.Path, request.SkillName))
 	}
-	response := map[string]any{"skill_name": request.SkillName, "path": path.Join(resourceType, resourceName)}
+	resolvedPath := path.Join(resourceType, resourceName)
 	if utf8.Valid(content) {
-		response["encoding"] = "utf-8"
-		response["content"] = string(content)
-	} else {
-		response["encoding"] = "base64"
-		response["content_base64"] = base64.StdEncoding.EncodeToString(content)
+		return jsonResult(map[string]any{
+			"skill_name": request.SkillName,
+			"path":       resolvedPath,
+			"encoding":   "utf-8",
+			"content":    string(content),
+		})
 	}
-	return jsonResult(response)
+	return jsonResult(map[string]any{
+		"skill_name":     request.SkillName,
+		"path":           resolvedPath,
+		"encoding":       "base64",
+		"content_base64": base64.StdEncoding.EncodeToString(content),
+	})
 }
 
 func frontmatterMap(frontmatter Frontmatter) map[string]any {

@@ -68,9 +68,6 @@ func assignCallLane(
 }
 
 func lookupSchedule(name string, lookup func(name string) tools.Tool) (tools.Schedule, bool) {
-	if lookup == nil {
-		return tools.Schedule{}, false
-	}
 	st, ok := lookup(name).(tools.ScheduledTool)
 	if !ok {
 		return tools.Schedule{}, false

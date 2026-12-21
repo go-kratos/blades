@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"slices"
 
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/policy"
@@ -11,6 +12,12 @@ import (
 
 // Option configures a declarative Plugin built via New.
 type Option func(*declarativePlugin)
+
+type passthroughTurnPlanner struct{}
+
+func (passthroughTurnPlanner) PlanTurn(_ context.Context, turn TurnContext) (TurnPlan, error) {
+	return TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
+}
 
 type declarativePlugin struct {
 	Base
@@ -25,11 +32,12 @@ type declarativePlugin struct {
 
 // New constructs a Plugin from functional capability options.
 func New(name string, opts ...Option) Plugin {
-	p := &declarativePlugin{Base: NewBase(name)}
+	p := &declarativePlugin{
+		Base:        NewBase(name),
+		turnPlanner: passthroughTurnPlanner{},
+	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(p)
-		}
+		opt(p)
 	}
 	return p
 }
@@ -66,9 +74,6 @@ func WithTools(ts ...tools.Tool) Option {
 // WithResolver sets or chains a dynamic tools.Resolver owned by the plugin.
 func WithResolver(r tools.Resolver) Option {
 	return func(p *declarativePlugin) {
-		if r == nil {
-			return
-		}
 		p.resolver = ChainResolvers(p.resolver, r)
 	}
 }
@@ -76,24 +81,24 @@ func WithResolver(r tools.Resolver) Option {
 // WithPolicy appends a tool invocation policy owned by the plugin.
 func WithPolicy(pol policy.Policy) Option {
 	return func(p *declarativePlugin) {
-		if pol != nil {
-			p.policies = append(p.policies, pol)
-		}
+		p.policies = append(p.policies, pol)
 	}
 }
 
 // WithHook appends a lifecycle hook owned by the plugin.
 func WithHook(h hook.Hook) Option {
 	return func(p *declarativePlugin) {
-		if h != nil {
-			p.hooks = append(p.hooks, h)
-		}
+		p.hooks = append(p.hooks, h)
 	}
 }
 
 // WithTurnPlanner configures turn-level tool filtering, resolver wrapping, and inline tool anchoring.
 func WithTurnPlanner(tp TurnPlanner) Option {
 	return func(p *declarativePlugin) {
+		if tp == nil {
+			p.turnPlanner = passthroughTurnPlanner{}
+			return
+		}
 		p.turnPlanner = tp
 	}
 }
@@ -129,12 +134,7 @@ func (p *declarativePlugin) Prompt() prompt.Builder {
 }
 
 func (p *declarativePlugin) Tools() []tools.Tool {
-	if len(p.tools) == 0 {
-		return nil
-	}
-	out := make([]tools.Tool, len(p.tools))
-	copy(out, p.tools)
-	return out
+	return slices.Clone(p.tools)
 }
 
 func (p *declarativePlugin) Resolver() tools.Resolver {
@@ -142,14 +142,7 @@ func (p *declarativePlugin) Resolver() tools.Resolver {
 }
 
 func (p *declarativePlugin) Policy() policy.Policy {
-	switch len(p.policies) {
-	case 0:
-		return nil
-	case 1:
-		return p.policies[0]
-	default:
-		return policy.Chain(p.policies...)
-	}
+	return ChainPolicies(p.policies...)
 }
 
 func (p *declarativePlugin) Hook() hook.Hook {
@@ -157,8 +150,5 @@ func (p *declarativePlugin) Hook() hook.Hook {
 }
 
 func (p *declarativePlugin) PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error) {
-	if p.turnPlanner == nil {
-		return TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
-	}
 	return p.turnPlanner.PlanTurn(ctx, turn)
 }

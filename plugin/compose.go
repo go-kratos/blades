@@ -119,17 +119,11 @@ func CollectTools(plugins []Plugin) []tools.Tool {
 // CollectResolver chains the agent's base resolver with any plugin resolvers,
 // scoping scheduled plugin tools to their owning plugin's Name().
 func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
-	var resolvers []tools.Resolver
-	if base != nil {
-		resolvers = append(resolvers, base)
-	}
+	resolvers := make([]tools.Resolver, 0, 1+len(plugins))
+	resolvers = append(resolvers, base)
 	for _, p := range plugins {
-		rp, ok := p.(ResolverProvider)
-		if !ok {
-			continue
-		}
-		if r := rp.Resolver(); r != nil {
-			resolvers = append(resolvers, scopeResolver(r, p.Name()))
+		if rp, ok := p.(ResolverProvider); ok {
+			resolvers = append(resolvers, scopeResolver(rp.Resolver(), p.Name()))
 		}
 	}
 	return ChainResolvers(resolvers...)
@@ -137,24 +131,31 @@ func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
 
 // CollectPolicy chains plugin policies ahead of the agent's own policy.
 func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
-	var policies []policy.Policy
+	policies := make([]policy.Policy, 0, len(plugins)+1)
 	for _, p := range plugins {
 		if pp, ok := p.(PolicyProvider); ok {
-			if pol := pp.Policy(); pol != nil {
-				policies = append(policies, pol)
-			}
+			policies = append(policies, pp.Policy())
 		}
 	}
-	if agentPolicy != nil {
-		policies = append(policies, agentPolicy)
+	policies = append(policies, agentPolicy)
+	return ChainPolicies(policies...)
+}
+
+// ChainPolicies combines zero or more policy.Policy instances, skipping nil entries.
+func ChainPolicies(policies ...policy.Policy) policy.Policy {
+	nonNil := make([]policy.Policy, 0, len(policies))
+	for _, pol := range policies {
+		if pol != nil {
+			nonNil = append(nonNil, pol)
+		}
 	}
-	switch len(policies) {
+	switch len(nonNil) {
 	case 0:
 		return nil
 	case 1:
-		return policies[0]
+		return nonNil[0]
 	default:
-		return policy.Chain(policies...)
+		return policy.Chain(nonNil...)
 	}
 }
 

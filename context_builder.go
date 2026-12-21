@@ -22,7 +22,21 @@ type contextBuilder struct {
 	allTools    []tools.Tool
 }
 
+func (b contextBuilder) withDefaults() contextBuilder {
+	if b.plugins == nil {
+		b.plugins = b.agent.plugins
+	}
+	if b.resolver == nil {
+		b.resolver = plugin.CollectResolver(b.agent.resolver, b.plugins)
+	}
+	if b.pluginTools == nil {
+		b.pluginTools = plugin.CollectTools(b.plugins)
+	}
+	return b
+}
+
 func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
+	b = b.withDefaults()
 	allTools, err := b.resolveAllTools(ctx)
 	if err != nil {
 		return nil, err
@@ -32,16 +46,13 @@ func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
 }
 
 func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*model.Request, plugin.TurnPlan, error) {
+	b = b.withDefaults()
 	msgs, err := b.sess.Messages(ctx)
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
 	}
 
-	plugins := b.effectivePlugins()
-	resolver := b.effectiveResolver(plugins)
-
-	promptBuilders := slices.Clone(b.agent.promptBuilders)
-	promptBuilders = append(promptBuilders, plugin.CollectPrompts(plugins)...)
+	promptBuilders := append(slices.Clone(b.agent.promptBuilders), plugin.CollectPrompts(b.plugins)...)
 	systemParts, err := buildSystemParts(ctx, promptBuilders)
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
@@ -51,10 +62,10 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 		return nil, plugin.TurnPlan{}, err
 	}
 
-	prePlan, err := plugin.PlanTurn(ctx, plugins, plugin.TurnContext{
+	prePlan, err := plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
 		Messages: msgs,
 		Tools:    allTools,
-		Resolver: resolver,
+		Resolver: b.resolver,
 	})
 	if err != nil {
 		return nil, plugin.TurnPlan{}, err
@@ -80,11 +91,11 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 	req.Messages = compactedMsgs
 
 	finalPlan := prePlan
-	if compacted && len(plugins) > 0 {
-		finalPlan, err = plugin.PlanTurn(ctx, plugins, plugin.TurnContext{
+	if compacted && len(b.plugins) > 0 {
+		finalPlan, err = plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
 			Messages: compactedMsgs,
 			Tools:    allTools,
-			Resolver: resolver,
+			Resolver: b.resolver,
 		})
 		if err != nil {
 			return nil, plugin.TurnPlan{}, err
@@ -97,56 +108,23 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 	return req, finalPlan, nil
 }
 
-func (b contextBuilder) effectivePlugins() []plugin.Plugin {
-	if b.plugins != nil {
-		return b.plugins
-	}
-	if b.agent != nil {
-		return b.agent.plugins
-	}
-	return nil
-}
-
-func (b contextBuilder) effectiveResolver(plugins []plugin.Plugin) tools.Resolver {
-	if b.resolver != nil {
-		return b.resolver
-	}
-	if b.agent != nil {
-		return plugin.CollectResolver(b.agent.resolver, plugins)
-	}
-	return plugin.CollectResolver(nil, plugins)
-}
-
-func (b contextBuilder) effectivePluginTools(plugins []plugin.Plugin) []tools.Tool {
-	if b.pluginTools != nil {
-		return b.pluginTools
-	}
-	return plugin.CollectTools(plugins)
-}
-
 func (b contextBuilder) resolveAllTools(ctx context.Context) ([]tools.Tool, error) {
-	if b.agent == nil {
-		return b.allTools, nil
-	}
-	plugins := b.effectivePlugins()
-	resolver := b.effectiveResolver(plugins)
-	pluginTools := b.effectivePluginTools(plugins)
-
-	dyn, ok := resolver.(tools.DynamicResolver)
+	b = b.withDefaults()
+	dyn, ok := b.resolver.(tools.DynamicResolver)
 	if !ok {
 		if b.allTools != nil {
 			return b.allTools, nil
 		}
-		return resolveInitialTools(ctx, b.agent.tools, resolver, pluginTools)
+		return resolveInitialTools(ctx, b.agent.tools, b.resolver, b.pluginTools)
 	}
 	resolved, err := dyn.ListTurn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	allTools := make([]tools.Tool, 0, len(b.agent.tools)+len(resolved)+len(pluginTools))
+	allTools := make([]tools.Tool, 0, len(b.agent.tools)+len(resolved)+len(b.pluginTools))
 	allTools = append(allTools, b.agent.tools...)
 	allTools = append(allTools, resolved...)
-	allTools = append(allTools, pluginTools...)
+	allTools = append(allTools, b.pluginTools...)
 	return allTools, nil
 }
 

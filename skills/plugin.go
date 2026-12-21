@@ -95,25 +95,22 @@ var (
 func NewPlugin(skillList []Skill, opts ...Option) *Plugin {
 	cfg := defaultPluginConfig()
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
+		opt(&cfg)
 	}
 	return compileSkillsPlugin(skillList, cfg)
 }
 
 func compileSkillsPlugin(skillList []Skill, cfg pluginConfig) *Plugin {
+	cfg.name = strings.TrimSpace(cfg.name)
 	p := &Plugin{
-		Base: plugin.NewBase(DefaultPluginName),
-		cfg:  cfg,
+		Base:    plugin.NewBase(cfg.name),
+		cfg:     cfg,
+		toolset: &Toolset{cfg: cfg.toolset},
 	}
-	p.cfg.name = strings.TrimSpace(cfg.name)
-	if p.cfg.name == "" {
-		p.SetName("")
+	if cfg.name == "" {
 		p.err = errors.New("skills: plugin name must not be empty")
 		return p
 	}
-	p.SetName(p.cfg.name)
 
 	cleaned := make([]Skill, 0, len(skillList))
 	for _, s := range skillList {
@@ -121,60 +118,30 @@ func compileSkillsPlugin(skillList []Skill, cfg pluginConfig) *Plugin {
 			cleaned = append(cleaned, s)
 		}
 	}
-	toolset, err := newToolsetWithConfig(cleaned, p.cfg.toolset)
 	p.skills = cleaned
+	toolset, err := newToolsetWithConfig(cleaned, cfg.toolset)
+	if err != nil {
+		p.err = err
+		return p
+	}
 	p.toolset = toolset
-	p.err = err
 	return p
 }
 
-// Name returns the configured plugin identifier (defaults to DefaultPluginName, "skills").
-func (p *Plugin) Name() string {
-	if p == nil {
-		return DefaultPluginName
-	}
-	return p.Base.Name()
-}
-
 // ListToolName returns the configured list-skills tool name.
-func (p *Plugin) ListToolName() string {
-	if p == nil || p.toolset == nil {
-		return DefaultListSkillsToolName
-	}
-	return p.toolset.listToolName()
-}
+func (p *Plugin) ListToolName() string { return p.toolset.cfg.listToolName }
 
 // LoadToolName returns the configured load-skill tool name.
-func (p *Plugin) LoadToolName() string {
-	if p == nil || p.toolset == nil {
-		return DefaultLoadSkillToolName
-	}
-	return p.toolset.loadToolName()
-}
+func (p *Plugin) LoadToolName() string { return p.toolset.cfg.loadToolName }
 
 // LoadResourceToolName returns the configured load-skill-resource tool name.
-func (p *Plugin) LoadResourceToolName() string {
-	if p == nil || p.toolset == nil {
-		return DefaultLoadSkillResourceToolName
-	}
-	return p.toolset.loadResourceToolName()
-}
+func (p *Plugin) LoadResourceToolName() string { return p.toolset.cfg.loadResourceToolName }
 
 // Validate returns any plugin name, tool name, frontmatter, duplicate-name, or allowed-tools error.
-func (p *Plugin) Validate() error {
-	if p == nil {
-		return nil
-	}
-	return p.err
-}
+func (p *Plugin) Validate() error { return p.err }
 
-// Toolset returns the compiled skill Toolset, or nil when validation failed.
-func (p *Plugin) Toolset() *Toolset {
-	if p == nil {
-		return nil
-	}
-	return p.toolset
-}
+// Toolset returns the compiled skill Toolset.
+func (p *Plugin) Toolset() *Toolset { return p.toolset }
 
 // Merge combines two skills.Plugin registrations sharing the same Name() (such as base + Fork WithSkills).
 func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
@@ -182,27 +149,17 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	if !ok {
 		return nil, fmt.Errorf("skills: cannot merge %T into *skills.Plugin", other)
 	}
-	var (
-		combined []Skill
-		cfg      = defaultPluginConfig()
-	)
-	if p != nil {
-		if p.err != nil {
-			return nil, p.err
-		}
-		cfg = p.cfg
-		combined = append(combined, slices.Clone(p.skills)...)
+	if p.err != nil {
+		return nil, p.err
 	}
-	if o != nil {
-		if o.err != nil {
-			return nil, o.err
-		}
-		if p != nil && (p.ListToolName() != o.ListToolName() || p.LoadToolName() != o.LoadToolName() || p.LoadResourceToolName() != o.LoadResourceToolName()) {
-			return nil, fmt.Errorf("skills: cannot merge plugins %q with conflicting tool names", p.Name())
-		}
-		combined = append(combined, o.skills...)
+	if o.err != nil {
+		return nil, o.err
 	}
-	merged := compileSkillsPlugin(combined, cfg)
+	if p.ListToolName() != o.ListToolName() || p.LoadToolName() != o.LoadToolName() || p.LoadResourceToolName() != o.LoadResourceToolName() {
+		return nil, fmt.Errorf("skills: cannot merge plugins %q with conflicting tool names", p.Name())
+	}
+	combined := append(slices.Clone(p.skills), o.skills...)
+	merged := compileSkillsPlugin(combined, p.cfg)
 	if merged.err != nil {
 		return nil, merged.err
 	}
@@ -211,9 +168,6 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 
 // Prompt returns the system prompt builder containing the compact <available_skills> catalog.
 func (p *Plugin) Prompt() prompt.Builder {
-	if p == nil || p.toolset == nil {
-		return nil
-	}
 	instruction := p.toolset.Instruction()
 	if instruction == "" {
 		return nil
@@ -222,31 +176,17 @@ func (p *Plugin) Prompt() prompt.Builder {
 }
 
 // Tools returns fresh core skill tools (list_skills, load_skill, load_skill_resource).
-func (p *Plugin) Tools() []tools.Tool {
-	if p == nil || p.toolset == nil {
-		return nil
-	}
-	return p.toolset.Tools()
-}
+func (p *Plugin) Tools() []tools.Tool { return p.toolset.Tools() }
 
 // PlanTurn computes skill disclosure from visible messages when used without NewRun.
 func (p *Plugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
-	if p == nil || p.toolset == nil || len(p.skills) == 0 {
-		return plugin.TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
-	}
 	return planDisclosureTurn(p.toolset.NewRuntime(), turn), nil
 }
 
 // NewRun creates isolated skill disclosure state for a single Agent.Run invocation.
 func (p *Plugin) NewRun(_ context.Context) (plugin.Plugin, error) {
-	if p == nil {
-		return p, nil
-	}
 	if p.err != nil {
 		return nil, p.err
-	}
-	if p.toolset == nil || len(p.skills) == 0 {
-		return &runPlugin{Plugin: p}, nil
 	}
 	return &runPlugin{
 		Plugin:  p,
@@ -259,17 +199,9 @@ type runPlugin struct {
 	runtime *Runtime
 }
 
-func (r *runPlugin) Tools() []tools.Tool {
-	if r == nil || r.runtime == nil {
-		return nil
-	}
-	return r.runtime.Tools()
-}
+func (r *runPlugin) Tools() []tools.Tool { return r.runtime.Tools() }
 
 func (r *runPlugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
-	if r == nil || r.runtime == nil {
-		return plugin.TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
-	}
 	return planDisclosureTurn(r.runtime, turn), nil
 }
 

@@ -66,7 +66,7 @@ func (r *Runtime) DisclosureFromMessages(messages []*model.Message) Disclosure {
 		}
 		for _, part := range message.Parts {
 			result, ok := part.(content.ToolResult)
-			if !ok || result.IsError || result.Name != r.toolset.loadToolName() {
+			if !ok || result.IsError || result.Name != r.toolset.cfg.loadToolName {
 				continue
 			}
 			if name, ok := r.restorableSkill(result.Parts); ok {
@@ -277,8 +277,6 @@ func uniqueSortedPatterns(patterns []string) []string {
 }
 
 func (d Disclosure) isCoreToolName(name string) bool {
-	if d.toolset == nil {
-		return name == DefaultListSkillsToolName || name == DefaultLoadSkillToolName || name == DefaultLoadSkillResourceToolName
-	}
-	return name == d.toolset.listToolName() || name == d.toolset.loadToolName() || name == d.toolset.loadResourceToolName()
+	cfg := d.toolset.cfg
+	return name == cfg.listToolName || name == cfg.loadToolName || name == cfg.loadResourceToolName
 }

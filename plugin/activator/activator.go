@@ -71,19 +71,11 @@ func EntryFromPlugin(p plugin.Plugin, description string) Entry {
 	if p == nil {
 		return Entry{Description: description}
 	}
-	var entryTools []tools.Tool
-	if tp, ok := p.(plugin.ToolProvider); ok {
-		for _, t := range tp.Tools() {
-			if t != nil {
-				entryTools = append(entryTools, tools.DefaultScheduleScope(t, p.Name()))
-			}
-		}
-	}
 	return Entry{
 		ID:           p.Name(),
 		Name:         p.Name(),
 		Description:  description,
-		Tools:        entryTools,
+		Tools:        plugin.CollectTools([]plugin.Plugin{p}),
 		sourcePlugin: p,
 	}
 }
@@ -182,16 +174,16 @@ func defaultConfig() config {
 func New(entries []Entry, opts ...Option) *Plugin {
 	cfg := defaultConfig()
 	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
+		opt(&cfg)
 	}
 	return compilePlugin(entries, cfg)
 }
 
 func compilePlugin(entries []Entry, cfg config) *Plugin {
+	cfg.name = strings.TrimSpace(cfg.name)
+	cfg.toolName = strings.TrimSpace(cfg.toolName)
 	p := &Plugin{
-		Base:           plugin.NewBase(DefaultPluginName),
+		Base:           plugin.NewBase(cfg.name),
 		cfg:            cfg,
 		rawEntries:     slices.Clone(entries),
 		entryByID:      make(map[string]compiledEntry, len(entries)),
@@ -199,16 +191,11 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 		entriesByTool:  make(map[string][]string),
 		gatedToolOwner: make(map[string]string),
 	}
-
-	p.cfg.name = strings.TrimSpace(cfg.name)
-	if p.cfg.name == "" {
-		p.SetName("")
+	if cfg.name == "" {
 		p.err = errors.New("activator: plugin name must not be empty")
 		return p
 	}
-	p.SetName(p.cfg.name)
-	p.cfg.toolName = strings.TrimSpace(cfg.toolName)
-	if p.cfg.toolName == "" {
+	if cfg.toolName == "" {
 		p.err = errors.New("activator: tool name must not be empty")
 		return p
 	}
@@ -217,7 +204,6 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 		subPlugins []plugin.Plugin
 		xmlEntries []Entry
 	)
-
 	for _, raw := range entries {
 		hydrated, sub, err := hydrateSourcePlugin(raw)
 		if err != nil {
@@ -238,10 +224,8 @@ func compilePlugin(entries []Entry, cfg config) *Plugin {
 	if len(p.entries) > 0 {
 		p.instruction = buildSystemInstruction(p.cfg, xmlEntries)
 	}
-	if len(subPlugins) > 0 {
-		p.policy = plugin.CollectPolicy(nil, subPlugins)
-		p.hook = plugin.ChainHooks(plugin.CollectHooks(nil, subPlugins)...)
-	}
+	p.policy = plugin.CollectPolicy(nil, subPlugins)
+	p.hook = plugin.ChainHooks(plugin.CollectHooks(nil, subPlugins)...)
 	return p
 }
 
@@ -257,11 +241,11 @@ func hydrateSourcePlugin(raw Entry) (Entry, plugin.Plugin, error) {
 	if raw.Instructions != "" {
 		return raw, raw.sourcePlugin, nil
 	}
-	pp, ok := raw.sourcePlugin.(plugin.PromptProvider)
-	if !ok || pp.Prompt() == nil {
+	prompts := plugin.CollectPrompts([]plugin.Plugin{raw.sourcePlugin})
+	if len(prompts) == 0 {
 		return raw, raw.sourcePlugin, nil
 	}
-	parts, err := pp.Prompt().Build(context.Background())
+	parts, err := prompts[0].Build(context.Background())
 	if err != nil {
 		return Entry{}, nil, err
 	}
@@ -354,35 +338,20 @@ func buildSystemInstruction(cfg config, entries []Entry) string {
 	return inst + "\n\n" + catalog
 }
 
-// Name returns the configured plugin identifier (defaults to DefaultPluginName, "activator").
-func (p *Plugin) Name() string {
-	if p == nil {
-		return DefaultPluginName
-	}
-	return p.Base.Name()
-}
-
 // ToolName returns the configured activation tool name (defaults to DefaultToolName, "activate_tools").
-func (p *Plugin) ToolName() string {
-	if p == nil || p.cfg.toolName == "" {
-		return DefaultToolName
-	}
-	return p.cfg.toolName
-}
+func (p *Plugin) ToolName() string { return p.cfg.toolName }
 
 // Validate returns any configuration error detected when compiling entries.
-func (p *Plugin) Validate() error {
-	if p == nil {
-		return nil
-	}
-	return p.err
-}
+func (p *Plugin) Validate() error { return p.err }
+
+// Policy returns the combined policy of any wrapped plugins.
+func (p *Plugin) Policy() policy.Policy { return p.policy }
+
+// Hook returns the combined lifecycle hook of any wrapped plugins.
+func (p *Plugin) Hook() hook.Hook { return p.hook }
 
 // NewRun isolates any wrapped stateful sourcePlugins implementing plugin.Runner.
 func (p *Plugin) NewRun(ctx context.Context) (plugin.Plugin, error) {
-	if p == nil {
-		return p, nil
-	}
 	if p.err != nil {
 		return nil, p.err
 	}
@@ -431,33 +400,23 @@ func startEntryRun(ctx context.Context, raw Entry) (Entry, error) {
 	return rebuilt, nil
 }
 
-// Merge combines two activator.Plugin registrations (such as base + Fork).
+// Merge combines two activator.Plugin registrations sharing the same Name() (such as base + Fork).
 func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	o, ok := other.(*Plugin)
 	if !ok {
 		return nil, fmt.Errorf("activator: cannot merge %T into *activator.Plugin", other)
 	}
-	var (
-		combined []Entry
-		cfg      = defaultConfig()
-	)
-	if p != nil {
-		if p.err != nil {
-			return nil, p.err
-		}
-		cfg = p.cfg
-		combined = append(combined, slices.Clone(p.rawEntries)...)
+	if p.err != nil {
+		return nil, p.err
 	}
-	if o != nil {
-		if o.err != nil {
-			return nil, o.err
-		}
-		if p != nil && o.ToolName() != p.ToolName() {
-			return nil, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool names %q and %q", p.Name(), p.ToolName(), o.ToolName())
-		}
-		combined = append(combined, o.rawEntries...)
+	if o.err != nil {
+		return nil, o.err
 	}
-	merged := compilePlugin(combined, cfg)
+	if p.ToolName() != o.ToolName() {
+		return nil, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool names %q and %q", p.Name(), p.ToolName(), o.ToolName())
+	}
+	combined := append(slices.Clone(p.rawEntries), o.rawEntries...)
+	merged := compilePlugin(combined, p.cfg)
 	if merged.err != nil {
 		return nil, merged.err
 	}
@@ -466,7 +425,7 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 
 // Prompt returns the static system prompt containing activator guidelines and <available_tools>.
 func (p *Plugin) Prompt() prompt.Builder {
-	if p == nil || p.instruction == "" {
+	if p.instruction == "" {
 		return nil
 	}
 	return prompt.Text(p.instruction)
@@ -475,7 +434,7 @@ func (p *Plugin) Prompt() prompt.Builder {
 // Tools returns activate_tools followed by all managed on-demand tools (which
 // PlanTurn hides until their owning Entry has been activated).
 func (p *Plugin) Tools() []tools.Tool {
-	if p == nil || len(p.entries) == 0 {
+	if len(p.entries) == 0 {
 		return nil
 	}
 	out := make([]tools.Tool, 0, 1+len(p.allEntryTools))
@@ -484,27 +443,11 @@ func (p *Plugin) Tools() []tools.Tool {
 	return out
 }
 
-// Policy returns the combined policy of any wrapped plugins.
-func (p *Plugin) Policy() policy.Policy {
-	if p == nil {
-		return nil
-	}
-	return p.policy
-}
-
-// Hook returns the combined lifecycle hook of any wrapped plugins.
-func (p *Plugin) Hook() hook.Hook {
-	if p == nil {
-		return nil
-	}
-	return p.hook
-}
-
 // PlanTurn derives the active entries from visible messages, filters unactivated
 // tools, wraps the turn resolver with actionable ErrResolveFeedback, and emits
 // inline ToolAnchors pointing at each activating activate_tools ToolResult.
 func (p *Plugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
-	if p == nil || len(p.entries) == 0 {
+	if len(p.entries) == 0 {
 		return plugin.TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
 	}
 	state := p.stateFromMessages(turn.Messages)
@@ -562,9 +505,6 @@ func (p *Plugin) stateFromMessages(messages []*model.Message) activationState {
 		plugin:    p,
 		activated: make(map[string]struct{}),
 	}
-	if p == nil || len(p.entries) == 0 {
-		return st
-	}
 	for _, msg := range messages {
 		if msg == nil || msg.Role != model.RoleTool {
 			continue
@@ -614,7 +554,7 @@ func (p *Plugin) restorableEntries(parts []content.Part) []string {
 }
 
 func (s activationState) isToolVisible(toolName string) bool {
-	if s.plugin == nil || toolName == s.plugin.ToolName() {
+	if toolName == s.plugin.ToolName() {
 		return true
 	}
 	owner, gated := s.plugin.gatedToolOwner[toolName]
@@ -644,7 +584,7 @@ func (s activationState) filterTools(allTools []tools.Tool) []tools.Tool {
 }
 
 func (s activationState) toolAnchors(visibleTools []tools.Tool) model.ToolAnchors {
-	if s.plugin == nil || len(s.order) == 0 || len(visibleTools) == 0 {
+	if len(s.order) == 0 || len(visibleTools) == 0 {
 		return model.ToolAnchors{}
 	}
 	visibleSet := make(map[string]struct{}, len(visibleTools))
@@ -654,7 +594,6 @@ func (s activationState) toolAnchors(visibleTools []tools.Tool) model.ToolAnchor
 		}
 	}
 
-	// Group entries activated by the same activate_tools call ID into one ToolAnchor.
 	type groupedAnchor struct {
 		callID       string
 		toolNames    []string
@@ -707,9 +646,14 @@ func (s activationState) toolAnchors(visibleTools []tools.Tool) model.ToolAnchor
 	return model.ToolAnchors{Anchors: anchors}
 }
 
+type noopResolver struct{}
+
+func (noopResolver) List(context.Context) ([]tools.Tool, error)          { return nil, nil }
+func (noopResolver) Resolve(context.Context, string) (tools.Tool, error) { return nil, nil }
+
 func (s activationState) wrapResolver(inner tools.Resolver) tools.Resolver {
-	if s.plugin == nil {
-		return inner
+	if inner == nil {
+		inner = noopResolver{}
 	}
 	base := activatorResolver{state: s, inner: inner}
 	if dyn, ok := inner.(tools.DynamicResolver); ok {
@@ -729,9 +673,6 @@ type dynamicActivatorResolver struct {
 }
 
 func (r activatorResolver) List(ctx context.Context) ([]tools.Tool, error) {
-	if r.inner == nil {
-		return nil, nil
-	}
 	ts, err := r.inner.List(ctx)
 	if err != nil {
 		return nil, err
@@ -748,23 +689,18 @@ func (r dynamicActivatorResolver) ListTurn(ctx context.Context) ([]tools.Tool, e
 }
 
 func (r activatorResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
-	if r.state.plugin != nil {
-		if owner, gated := r.state.plugin.gatedToolOwner[name]; gated {
-			if _, active := r.state.activated[owner]; !active {
-				return nil, &tools.ErrResolveFeedback{
-					Message: fmt.Sprintf(
-						"tool %q is not active yet; call %s with identifier %q first, then invoke %q in the next turn",
-						name,
-						r.state.plugin.ToolName(),
-						owner,
-						name,
-					),
-				}
+	if owner, gated := r.state.plugin.gatedToolOwner[name]; gated {
+		if _, active := r.state.activated[owner]; !active {
+			return nil, &tools.ErrResolveFeedback{
+				Message: fmt.Sprintf(
+					"tool %q is not active yet; call %s with identifier %q first, then invoke %q in the next turn",
+					name,
+					r.state.plugin.ToolName(),
+					owner,
+					name,
+				),
 			}
 		}
-	}
-	if r.inner == nil {
-		return nil, nil
 	}
 	return r.inner.Resolve(ctx, name)
 }
@@ -828,11 +764,9 @@ func (t activateToolsTool) Handle(_ context.Context, input json.RawMessage) (*to
 		}
 		seenResolved[resolvedID] = struct{}{}
 
-		if t.state.activated != nil {
-			if _, active := t.state.activated[resolvedID]; active {
-				out.AlreadyActive = append(out.AlreadyActive, resolvedID)
-				continue
-			}
+		if _, active := t.state.activated[resolvedID]; active {
+			out.AlreadyActive = append(out.AlreadyActive, resolvedID)
+			continue
 		}
 		entry := t.plugin.entryByID[resolvedID]
 		out.Activated = append(out.Activated, activatedEntryInfo{

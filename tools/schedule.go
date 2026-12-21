@@ -37,6 +37,17 @@ type scheduledTool struct {
 
 func (t scheduledTool) Schedule() Schedule { return t.schedule }
 
+func (t scheduledTool) Handle(ctx context.Context, input json.RawMessage) (*Result, error) {
+	return t.Tool.Handle(ctx, input)
+}
+
+func scheduleOf(t Tool) Schedule {
+	if st, ok := t.(ScheduledTool); ok {
+		return st.Schedule()
+	}
+	return Schedule{}
+}
+
 // WithSchedule wraps t with wave-level scheduling metadata. Returns nil when t is nil.
 func WithSchedule(t Tool, s Schedule) Tool {
 	if t == nil {
@@ -51,13 +62,7 @@ func WithSchedule(t Tool, s Schedule) Tool {
 // Ordered returns a Tool whose calls run sequentially in emission order within
 // its Scope when multiple Ordered calls land in the same tool wave.
 func Ordered(t Tool) Tool {
-	if t == nil {
-		return nil
-	}
-	var s Schedule
-	if st, ok := t.(ScheduledTool); ok {
-		s = st.Schedule()
-	}
+	s := scheduleOf(t)
 	s.Ordered = true
 	return WithSchedule(t, s)
 }
@@ -65,13 +70,7 @@ func Ordered(t Tool) Tool {
 // SerializeBy returns a Tool whose calls sharing the same non-empty top-level
 // JSON argument value (within the same Scope) run sequentially in emission order.
 func SerializeBy(t Tool, arg string) Tool {
-	if t == nil {
-		return nil
-	}
-	var s Schedule
-	if st, ok := t.(ScheduledTool); ok {
-		s = st.Schedule()
-	}
+	s := scheduleOf(t)
 	s.SerializeBy = arg
 	return WithSchedule(t, s)
 }
@@ -80,11 +79,8 @@ func SerializeBy(t Tool, arg string) Tool {
 // implements ScheduledTool with an active constraint and an empty Scope. Tools
 // that do not implement ScheduledTool are returned unwrapped.
 func DefaultScheduleScope(t Tool, defaultScope string) Tool {
-	if t == nil || defaultScope == "" {
-		return t
-	}
 	st, ok := t.(ScheduledTool)
-	if !ok {
+	if !ok || defaultScope == "" {
 		return t
 	}
 	s := st.Schedule()
@@ -93,9 +89,4 @@ func DefaultScheduleScope(t Tool, defaultScope string) Tool {
 	}
 	s.Scope = defaultScope
 	return WithSchedule(t, s)
-}
-
-// Handle delegates execution to the underlying Tool.
-func (t scheduledTool) Handle(ctx context.Context, input json.RawMessage) (*Result, error) {
-	return t.Tool.Handle(ctx, input)
 }
