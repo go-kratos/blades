@@ -18,6 +18,7 @@ import (
 	"github.com/go-kratos/blades/plugin/activator"
 	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/session"
+	"github.com/go-kratos/blades/skills"
 	"github.com/go-kratos/blades/tests/dummyprovider"
 	"github.com/go-kratos/blades/tools"
 	"github.com/stretchr/testify/assert"
@@ -356,6 +357,93 @@ func (r *lazyMCPResolver) Resolve(_ context.Context, name string) (tools.Tool, e
 		}
 	}
 	return nil, nil
+}
+
+func TestNamedPluginsKeepTheirOwnDisclosure(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	skill, err := skills.New(skills.Frontmatter{Name: "guide", Description: "Read the guide."},
+		"Read intro.md", skills.Resources{References: map[string]string{"intro.md": "intro"}})
+	require.NoError(t, err)
+	plugins, err := plugin.CompileWithContext(plugin.CompileContext{
+		Features: model.NewFeatures(map[string]bool{plugin.FeatureToolNamespace: true}, plugin.ToolNamespaceFeatureSpec),
+	}, []plugin.Plugin{
+		skills.NewPlugin([]skills.Skill{skill}, skills.WithName("first")),
+		skills.NewPlugin([]skills.Skill{skill}, skills.WithName("second")),
+		activator.NewPlugin(activator.PluginsFromTools(funcTool{name: "search"}), activator.WithName("one")),
+		activator.NewPlugin(activator.PluginsFromTools(funcTool{name: "lookup"}), activator.WithName("two")),
+	})
+	require.NoError(t, err)
+	plugins, err = plugin.StartRun(ctx, plugins)
+	require.NoError(t, err)
+	turn := plugin.TurnContext{Tools: plugin.CollectTools(plugins)}
+	plan, err := plugin.PlanTurn(ctx, plugins, turn)
+	require.NoError(t, err)
+	call := func(name, input string) content.ToolResult {
+		t.Helper()
+		tool, err := plugin.ResolveToolCall(name, plan.Tools)
+		require.NoError(t, err)
+		require.NotNil(t, tool)
+		result, err := tool.Handle(ctx, json.RawMessage(input))
+		require.NoError(t, err)
+		return content.ToolResult{ID: name, Name: name, Parts: result.Parts}
+	}
+	const activate = `{"identifiers":["search"],"reason":"test"}`
+	turn.Messages = []*model.Message{{Role: model.RoleTool, Parts: []content.Part{
+		call("first____load_skill", `{"name":"guide"}`),
+		call("one____activate_plugins", activate),
+	}}}
+	plan, err = plugin.PlanTurn(ctx, plugins, turn)
+	require.NoError(t, err)
+	again := call("one____activate_plugins", activate)
+	assert.Contains(t, joinTextParts(again.Parts), `"already_active":["search"]`)
+	resource := call("first____load_skill_resource", `{"skill_name":"guide","path":"references/intro.md"}`)
+	assert.Contains(t, joinTextParts(resource.Parts), `"content":"intro"`)
+}
+
+func TestActivatorRestoresResolverToolsWithoutCallID(t *testing.T) {
+	t.Parallel()
+	resolver := &lazyMCPResolver{tools: []tools.Tool{funcTool{name: "lookup"}}}
+	p := activator.NewPlugin([]plugin.Plugin{plugin.New("docs", plugin.WithResolver(resolver))})
+	plan, err := p.PlanTurn(t.Context(), plugin.TurnContext{
+		Tools: p.Tools(),
+		Messages: []*model.Message{{Role: model.RoleTool, Parts: []content.Part{
+			content.ToolResult{Name: activator.DefaultToolName, Parts: []content.Part{
+				content.Text{Text: `{"activated":[{"id":"docs"}]}`},
+			}},
+		}}},
+	})
+	require.NoError(t, err)
+	require.Len(t, plan.Tools, 2)
+	assert.Equal(t, "lookup", plan.Tools[1].Spec().Name)
+	assert.Empty(t, plan.Anchors.Anchors)
+}
+
+func TestSkillDisclosureChecksResolvedToolName(t *testing.T) {
+	t.Parallel()
+	const localName = "docs.search"
+	skill, err := skills.New(skills.Frontmatter{
+		Name: "guide", Description: "Read the guide.", AllowedTools: localName,
+	}, "Search the docs.", skills.Resources{})
+	require.NoError(t, err)
+	plugins, err := plugin.CompileWithContext(plugin.CompileContext{
+		Features: model.NewFeatures(map[string]bool{plugin.FeatureToolNamespace: true}, plugin.ToolNamespaceFeatureSpec),
+	}, []plugin.Plugin{
+		plugin.New("docs", plugin.WithResolver(&lazyMCPResolver{tools: []tools.Tool{funcTool{name: localName}}})),
+		skills.NewPlugin([]skills.Skill{skill}),
+	})
+	require.NoError(t, err)
+	resolver := plugin.CollectResolver(nil, plugins)
+	listed, err := resolver.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	plan, err := plugin.PlanTurn(t.Context(), plugins, plugin.TurnContext{Tools: listed, Resolver: resolver})
+	require.NoError(t, err)
+	assert.Empty(t, plan.Tools)
+	resolved, err := plan.Resolver.Resolve(t.Context(), listed[0].Spec().Name)
+	require.NoError(t, err)
+	assert.Nil(t, resolved)
 }
 
 func TestActivatorLazyResolverMultiOwnerFeedbackAndNamespaceRepair(t *testing.T) {

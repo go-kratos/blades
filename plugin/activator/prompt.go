@@ -9,7 +9,7 @@ import (
 	"github.com/go-kratos/blades/plugin"
 )
 
-const DefaultSystemInstruction = `Not all plugins are loaded by default. Use activate_plugins to enable relevant plugins from <available_plugins> before calling their tools.
+const DefaultSystemInstruction = `Not all plugins are loaded by default. Use activate_plugins to enable relevant plugins from the available_plugins catalog before calling their tools.
 
 Follow these rules:
 1. Plan ahead: identify all plugins needed for the current request and activate them together in a single activate_plugins call with a concise reason.

@@ -150,6 +150,8 @@ func SystemPromptSection(plugins []Plugin) prompt.Section {
 	}
 }
 
+// FormatSystemPromptXML escapes plugin names and descriptions. Instructions
+// are trusted prompt fragments and may contain markup such as <available_skills>.
 func FormatSystemPromptXML(ctx context.Context, plugins []Plugin) (string, error) {
 	items := make([]pluginPromptItem, 0, len(plugins))
 	for _, p := range plugins {
@@ -310,13 +312,21 @@ func (c chainedPolicy) Check(ctx context.Context, req policy.ToolRequest) (polic
 			return policy.Decision{Action: policy.Deny, Reason: err.Error()}, err
 		}
 		switch d.Action {
+		case policy.Allow:
+			continue
 		case policy.Deny, policy.Ask:
 			return d, nil
 		case policy.Modify:
-			if d.Modified != nil {
-				cur = *d.Modified
-				modified = true
+			if d.Modified == nil {
+				return policy.Decision{Action: policy.Deny, Reason: "policy modify missing request"}, nil
 			}
+			if d.Modified.Tool == nil || cur.Tool == nil || d.Modified.Tool.Spec().Name != cur.Tool.Spec().Name {
+				return policy.Decision{Action: policy.Deny, Reason: "policy modify changed tool"}, nil
+			}
+			cur = *d.Modified
+			modified = true
+		default:
+			return policy.Decision{Action: policy.Deny, Reason: "unknown policy action: " + string(d.Action)}, nil
 		}
 	}
 	if modified {

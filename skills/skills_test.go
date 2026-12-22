@@ -34,7 +34,8 @@ func TestFormatSkillsAsXMLEscapesCatalogValues(t *testing.T) {
 func TestNewToolsetHandlesEmptyAndDuplicateSkills(t *testing.T) {
 	t.Parallel()
 
-	empty, err := NewToolset([]Skill{nil})
+	var newToolset func([]Skill) (*Toolset, error) = NewToolset
+	empty, err := newToolset([]Skill{nil})
 	require.NoError(t, err)
 	assert.Empty(t, empty.Tools())
 	assert.Empty(t, empty.Instruction())

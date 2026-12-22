@@ -179,6 +179,24 @@ func TestChainResolversFeedbackFallback(t *testing.T) {
 	assert.Equal(t, "activate first", fb.Message)
 }
 
+func TestChainedPoliciesRejectMalformedDecisions(t *testing.T) {
+	t.Parallel()
+	for _, decision := range []policy.Decision{
+		{},
+		{Action: policy.Modify},
+		{Action: policy.Modify, Modified: &policy.ToolRequest{}},
+		{Action: policy.Modify, Modified: &policy.ToolRequest{Tool: stubTool{name: "other"}}},
+	} {
+		p := plugin.ChainPolicies(policy.PolicyFunc(func(context.Context, policy.ToolRequest) (policy.Decision, error) {
+			return decision, nil
+		}), policy.AllowAll())
+		got, err := p.Check(t.Context(), policy.ToolRequest{Tool: stubTool{name: "search"}})
+		require.NoError(t, err)
+		assert.Equal(t, policy.Deny, got.Action)
+		assert.NotEmpty(t, got.Reason)
+	}
+}
+
 type recordHook struct {
 	hook.Noop
 	label string

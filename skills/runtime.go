@@ -130,7 +130,7 @@ func (d Disclosure) FilterTools(allTools []tools.Tool) []tools.Tool {
 	for _, tool := range allTools {
 		if tool != nil && d.allowsToolInstance(tool) {
 			tool = plugin.RewriteInnerTool(tool, func(inner tools.Tool) tools.Tool {
-				if resourceTool, ok := inner.(loadSkillResourceTool); ok {
+				if resourceTool, ok := inner.(loadSkillResourceTool); ok && resourceTool.runtime.toolset == d.toolset {
 					resourceTool.disclosure = d
 					return resourceTool
 				}
@@ -276,7 +276,15 @@ func (r disclosureResolver) Resolve(ctx context.Context, name string) (tools.Too
 	if !r.disclosure.AllowsTool(name) {
 		return nil, nil
 	}
-	return r.resolver.Resolve(ctx, name)
+	t, err := r.resolver.Resolve(ctx, name)
+	if err != nil || t == nil {
+		return t, err
+	}
+	// A hashed or aliased call can hide the original name from AllowsTool.
+	if !r.disclosure.allowsToolInstance(t) {
+		return nil, nil
+	}
+	return t, nil
 }
 
 func splitAllowedToolPatterns(value string) []string {

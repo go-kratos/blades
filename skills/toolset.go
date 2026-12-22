@@ -39,8 +39,6 @@ func defaultToolsetConfig() toolsetConfig {
 	}
 }
 
-type ToolsetOption func(*toolsetConfig)
-
 // Toolset exposes progressive skill discovery as regular Blades tools.
 type Toolset struct {
 	cfg                 toolsetConfig
@@ -52,12 +50,8 @@ type Toolset struct {
 }
 
 // NewToolset validates skills and creates their prompt catalog and tools.
-func NewToolset(skillList []Skill, opts ...ToolsetOption) (*Toolset, error) {
-	cfg := defaultToolsetConfig()
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-	return newToolsetWithConfig(skillList, cfg)
+func NewToolset(skillList []Skill) (*Toolset, error) {
+	return newToolsetWithConfig(skillList, defaultToolsetConfig())
 }
 
 func newToolsetWithConfig(skillList []Skill, cfg toolsetConfig) (*Toolset, error) {

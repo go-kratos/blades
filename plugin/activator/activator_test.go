@@ -3,6 +3,7 @@ package activator_test
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"testing"
 
 	"github.com/go-kratos/blades/content"
@@ -60,6 +61,9 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, sysText, "Use activate_plugins to enable relevant plugins")
 	assert.NotContains(t, sysText, `<available_plugins description=`)
+	system, err := plugin.FormatSystemPromptXML(t.Context(), []plugin.Plugin{p})
+	require.NoError(t, err)
+	require.NoError(t, xml.Unmarshal([]byte(system), &struct{}{}))
 
 	injected, err := p.ContextInjector().InjectContext(context.Background(), []*model.Message{
 		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},

@@ -80,6 +80,9 @@ func WithSystemInstruction(instruction string) Option {
 	}
 }
 
+// WithAnchorInstructions includes target instructions in tool anchors.
+// With the agent's InlineTools gate enabled, the activation result then omits
+// the instructions. Leave this off if the provider may ignore the anchors.
 func WithAnchorInstructions(enabled bool) Option {
 	return func(c *config) {
 		c.anchorInstructions = enabled
@@ -602,12 +605,11 @@ func (p *Plugin) stateFromMessages(messages []*model.Message) activationState {
 					continue
 				}
 				st.activated[id] = struct{}{}
-				if res.ID != "" {
-					st.order = append(st.order, activationAnchor{
-						pluginID:   id,
-						toolCallID: res.ID,
-					})
-				}
+				// Resolver discovery also needs activation order for ID-less history.
+				st.order = append(st.order, activationAnchor{
+					pluginID:   id,
+					toolCallID: res.ID,
+				})
 			}
 		}
 	}
@@ -661,11 +663,10 @@ func (s activationState) filterTools(allTools []tools.Tool) []tools.Tool {
 		if t == nil {
 			continue
 		}
-		if _, isAct := plugin.UnwrapTool(t).(activatePluginsTool); isAct {
-			rewritten := plugin.RewriteInnerTool(t, func(inner tools.Tool) tools.Tool {
-				actTool := inner.(activatePluginsTool)
-				actTool.state = s
-				return actTool
+		if act, ok := plugin.UnwrapTool(t).(activatePluginsTool); ok && act.plugin == s.plugin {
+			rewritten := plugin.RewriteInnerTool(t, func(tools.Tool) tools.Tool {
+				act.state = s
+				return act
 			})
 			visible = append(visible, rewritten)
 			continue
@@ -741,6 +742,9 @@ func (s activationState) toolAnchors(visibleTools []tools.Tool, dynamicNames map
 		claimedTool = make(map[string]struct{})
 	)
 	for _, act := range s.order {
+		if act.toolCallID == "" {
+			continue
+		}
 		target, ok := s.plugin.targetByID[act.pluginID]
 		if !ok {
 			continue
