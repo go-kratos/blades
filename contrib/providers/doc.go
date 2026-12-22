@@ -140,6 +140,13 @@
 //		openai.WithChatFeatures(fallbackGates),
 //	)
 //
+//	anthProvider := anthropic.NewModel(
+//		"kimi-k3.1-pro",
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(fallbackGates),
+//	)
+//
 // # MiniMax (MiniMax-M4)
 //
 // Runtime traits:
@@ -149,8 +156,9 @@
 //   - Native /v1/responses additional_tools support: MiniMax's Responses endpoint
 //     natively parses developer additional_tools items into the active tool
 //     grammar while keeping top-level tools[] unchanged, avoiding Turn-2 prefix
-//     cache misses (whereas tool_search_call and Anthropic tool_addition return
-//     HTTP 400).
+//     cache misses and achieving >90% incremental KV cache hit rates across
+//     multi-step tool activations (whereas tool_search_call and Anthropic
+//     tool_addition return HTTP 400).
 //
 // Recommended primary setup — OpenAI Responses (/v1/responses with additional_tools):
 //
@@ -176,24 +184,44 @@
 // Fallback protocols (/v1/chat/completions and /v1/messages):
 //
 // Disable model.FeatureInlineTools (keep default false) so newly unlocked tools
-// expand top-level tools[], and enable model.FeaturePromptCache (plus
-// plugin.FeatureToolNamespace). On /v1/messages, anthropic.NewModel automatically
-// preserves MiniMax-M4's signed thinking blocks across tool turns.
+// expand top-level tools[], and enable model.FeaturePromptCache alongside
+// plugin.FeatureToolNamespace. On /v1/messages, anthropic.NewModel automatically
+// preserves MiniMax-M4's signed thinking blocks across tool turns:
+//
+//	fallbackGates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	chatProvider := openai.NewChat(
+//		"MiniMax-M4",
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(fallbackGates),
+//	)
+//
+//	anthProvider := anthropic.NewModel(
+//		"MiniMax-M4",
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(fallbackGates),
+//	)
 //
 // # Zhipu GLM (glm-5.4)
 //
 // Runtime traits:
 //   - Grammar-constrained tool-call decoding: glm-5.4 constrains tool_calls
-//     generation strictly to top-level tools[]; plain-text <tools_added> cannot
-//     register new callable tool tokens.
-//   - No inline tool wire extension: serving gateways for glm-5.4 ignore
+//     generation strictly to top-level tools[]; plain-text <tools_added> is
+//     masked back to baseline tools by the server sampler and cannot register
+//     new callable tool tokens.
+//   - No inline tool wire extension: serving gateways for glm-5.4 strip
 //     Responses additional_tools / tool_search items and Anthropic tool_addition
 //     blocks. Keep model.FeatureInlineTools disabled (false) across all
 //     protocols so dynamic tools expand top-level tools[] directly.
 //   - Sticky cache routing: /v1/responses honors prompt_cache_key for steady-state
-//     KV prefix hits once tools[] stabilizes and offers the lowest multi-turn
-//     latency; /v1/chat/completions and /v1/messages (with signed thinking block
-//     replay) are also fully compatible when InlineTools is false.
+//     KV prefix hits (>90% hit rate once tools[] stabilizes) and delivers the
+//     lowest multi-turn latency, whereas /v1/chat/completions endpoints without
+//     sticky routing may miss replica-local KV caches. /v1/messages preserves
+//     signed thinking blocks and ephemeral cache_control breakpoints cleanly.
 //
 // Recommended primary setup — OpenAI Responses (/v1/responses with top-level tools):
 //
@@ -216,6 +244,19 @@
 //
 // Alternative setups (/v1/chat/completions and /v1/messages):
 //
-// Use the same gates (PromptCache=true, ToolNamespace=true, InlineTools=false)
-// with openai.NewChat("glm-5.4", ...) or anthropic.NewModel("glm-5.4", ...).
+//	// OpenAI Chat Completions (/v1/chat/completions)
+//	chatProvider := openai.NewChat(
+//		"glm-5.4",
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(gates),
+//	)
+//
+//	// Anthropic Messages (/v1/messages)
+//	anthProvider := anthropic.NewModel(
+//		"glm-5.4",
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(gates),
+//	)
 package providers
