@@ -16,7 +16,10 @@ import (
 	"github.com/go-kratos/blades/tools"
 )
 
-const inlineToolsBetaHeader = "inline-tools-2026-09-15"
+const (
+	inlineToolsBetaHeader        = "inline-tools-2026-09-15"
+	defaultMaxOutputTokens int64 = 4096
+)
 
 // Config holds configuration options for the Claude client.
 type Config struct {
@@ -64,6 +67,12 @@ func WithBaseURL(baseURL string) ModelOption {
 func WithAPIKey(apiKey string) ModelOption {
 	return func(c *Config) {
 		c.APIKey = apiKey
+	}
+}
+
+func WithMaxOutputTokens(tokens int64) ModelOption {
+	return func(c *Config) {
+		c.MaxOutputTokens = tokens
 	}
 }
 
@@ -225,7 +234,8 @@ func (m *Claude) toClaudeParams(req *model.Request) (*anthropic.MessageNewParams
 
 func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParams, []sdkoption.RequestOption, error) {
 	params := &anthropic.MessageNewParams{
-		Model: anthropic.Model(m.model),
+		Model:     anthropic.Model(m.model),
+		MaxTokens: defaultMaxOutputTokens,
 	}
 	if m.config.MaxOutputTokens > 0 {
 		params.MaxTokens = m.config.MaxOutputTokens
@@ -441,7 +451,7 @@ func applyModelOptions(params *anthropic.MessageNewParams, opts []model.Option) 
 			if o.TopP != nil {
 				params.TopP = anthropic.Float(*o.TopP)
 			}
-			if o.MaxTokens != nil {
+			if o.MaxTokens != nil && *o.MaxTokens > 0 {
 				params.MaxTokens = int64(*o.MaxTokens)
 			}
 			if len(o.Stop) > 0 {

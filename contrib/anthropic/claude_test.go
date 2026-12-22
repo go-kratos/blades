@@ -36,6 +36,39 @@ func TestToolInputJSONRepairConfiguration(t *testing.T) {
 	}
 }
 
+func TestDefaultMaxOutputTokensAndOverride(t *testing.T) {
+	t.Parallel()
+
+	defaultProvider := NewModel("claude-test", WithAPIKey("test-key")).(*Claude)
+	params, err := defaultProvider.toClaudeParams(&model.Request{})
+	if err != nil {
+		t.Fatalf("toClaudeParams returned error: %v", err)
+	}
+	if params.MaxTokens != defaultMaxOutputTokens {
+		t.Fatalf("default MaxTokens = %d, want %d", params.MaxTokens, defaultMaxOutputTokens)
+	}
+
+	optProvider := NewModel("claude-test", WithAPIKey("test-key"), WithMaxOutputTokens(2048)).(*Claude)
+	optParams, err := optProvider.toClaudeParams(&model.Request{})
+	if err != nil {
+		t.Fatalf("toClaudeParams returned error: %v", err)
+	}
+	if optParams.MaxTokens != 2048 {
+		t.Fatalf("WithMaxOutputTokens MaxTokens = %d, want 2048", optParams.MaxTokens)
+	}
+
+	sampledMax := 1024
+	reqParams, err := optProvider.toClaudeParams(&model.Request{
+		Options: []model.Option{model.Sampling{MaxTokens: &sampledMax}},
+	})
+	if err != nil {
+		t.Fatalf("toClaudeParams returned error: %v", err)
+	}
+	if reqParams.MaxTokens != 1024 {
+		t.Fatalf("Sampling.MaxTokens = %d, want 1024", reqParams.MaxTokens)
+	}
+}
+
 func TestStreamCollectsToolUseFromInputJSONDeltas(t *testing.T) {
 	t.Parallel()
 
