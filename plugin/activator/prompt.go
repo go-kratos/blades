@@ -6,15 +6,15 @@ import (
 	"strings"
 )
 
-var DefaultSystemInstruction = defaultSystemInstruction(DefaultToolName)
-
-func defaultSystemInstruction(toolName string) string {
-	return fmt.Sprintf(`Not all tools are loaded by default. Use %s to enable relevant toolkits from <available_tools> before calling their tools.
+const DefaultSystemInstruction = `Not all tools are loaded by default. Use activate_tools to enable relevant toolkits from <available_tools> before calling their tools.
 
 Follow these rules:
-1. Plan ahead: identify all toolkits needed for the current request and activate them together in a single %s call with a concise reason.
+1. Plan ahead: identify all toolkits needed for the current request and activate them together in a single activate_tools call with a concise reason.
 2. Only activate toolkits relevant to the user's request.
-3. Once activated, the toolkit's tools become callable in the next turn; do not re-activate already active toolkits.`, toolName, toolName)
+3. Once activated, the toolkit's tools become callable in the next turn; do not re-activate already active toolkits.`
+
+func defaultSystemInstruction(toolName string) string {
+	return strings.ReplaceAll(DefaultSystemInstruction, DefaultToolName, toolName)
 }
 
 var xmlDelimiterReplacer = strings.NewReplacer(

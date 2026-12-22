@@ -336,7 +336,7 @@ func (p *Plugin) prepareEntryTool(t tools.Tool, entryID string) tools.Tool {
 	if p.cfg.namespaceTools {
 		return plugin.MangleToolWithMaxLen(t, entryID, p.cfg.toolNameMaxLen)
 	}
-	return tools.DefaultScheduleScope(t, entryID)
+	return plugin.TagTool(t, entryID)
 }
 
 func resolveSystemInstruction(cfg config) string {
@@ -433,15 +433,39 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	if o.err != nil {
 		return nil, o.err
 	}
-	if p.ToolName() != o.ToolName() {
-		return nil, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool names %q and %q", p.Name(), p.ToolName(), o.ToolName())
+	mergedCfg, err := mergeActivatorConfig(p.Name(), p.cfg, o.cfg)
+	if err != nil {
+		return nil, err
 	}
 	combined := append(slices.Clone(p.rawEntries), o.rawEntries...)
-	merged := compilePlugin(combined, p.cfg)
+	merged := compilePlugin(combined, mergedCfg)
 	if merged.err != nil {
 		return nil, merged.err
 	}
 	return merged, nil
+}
+
+func mergeActivatorConfig(name string, base, other config) (config, error) {
+	if base.toolName != other.toolName {
+		return config{}, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool names %q and %q", name, base.toolName, other.toolName)
+	}
+	if base.customInstruction && other.customInstruction && base.systemInstruction != other.systemInstruction {
+		return config{}, fmt.Errorf("activator: cannot merge plugins %q with conflicting system instructions", name)
+	}
+	if !base.customInstruction && other.customInstruction {
+		base.customInstruction = true
+		base.systemInstruction = other.systemInstruction
+	}
+	base.anchorInstructions = base.anchorInstructions || other.anchorInstructions
+	if base.toolNameMaxLen != other.toolNameMaxLen {
+		if base.toolNameMaxLen != plugin.DefaultToolNameMaxLength && other.toolNameMaxLen != plugin.DefaultToolNameMaxLength {
+			return config{}, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool name max lengths", name)
+		}
+		if base.toolNameMaxLen == plugin.DefaultToolNameMaxLength {
+			base.toolNameMaxLen = other.toolNameMaxLen
+		}
+	}
+	return base, nil
 }
 
 func (p *Plugin) Prompt() prompt.Builder {

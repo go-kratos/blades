@@ -10,6 +10,7 @@ import (
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/plugin"
+	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,9 @@ func TestPublicMangleAndUnmangleToolNameFunctions(t *testing.T) {
 	assert.True(t, plugin.IsValidToolNameComponent("my-plugin_1"))
 	assert.False(t, plugin.IsValidToolNameComponent(""))
 	assert.False(t, plugin.IsValidToolNameComponent("get.current/weather"))
+	assert.False(t, plugin.IsValidToolNameComponent("a____b"))
+	assert.False(t, plugin.IsValidToolNameComponent("MD5HASH_1234567890ab"))
+	assert.NotEqual(t, plugin.MangleToolName("a", "b____c"), plugin.MangleToolName("a____b", "c"))
 	assert.True(t, strings.HasPrefix(plugin.NormalizeToolNameComponent("get.current/weather"), plugin.ToolNameHashPrefix))
 	assert.Equal(t, "lobelocalsystemruncommand", plugin.SquashToolName("lobe-local-system~~__runCommand"))
 
@@ -183,4 +187,97 @@ func TestPlanTurnWithFeaturesRepairsBareAndGarbledToolNames(t *testing.T) {
 	resOut, err := bareUnique.Handle(context.Background(), json.RawMessage(`{}`))
 	require.NoError(t, err)
 	assert.Equal(t, "list_prs", resOut.Parts[0].(content.Text).Text)
+}
+
+type customPayloadTool struct {
+	name    string
+	payload string
+}
+
+func (t customPayloadTool) Spec() tools.ToolSpec {
+	return tools.ToolSpec{Name: t.name}
+}
+
+func (t customPayloadTool) Handle(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
+	return tools.TextResult(t.payload), nil
+}
+
+func TestScopedPolicyIsolationAndModifyReplacement(t *testing.T) {
+	t.Parallel()
+
+	trimmed := plugin.New("  fs  ", plugin.WithTools(stubTool{name: "read_file"}, stubTool{name: "write_file"}))
+	assert.Equal(t, "fs", trimmed.Name())
+
+	fsRestrictive := plugin.New(
+		"fs",
+		plugin.WithTools(stubTool{name: "read_file"}, stubTool{name: "write_file"}),
+		plugin.WithPolicy(policy.PolicyFunc(func(_ context.Context, req policy.ToolRequest) (policy.Decision, error) {
+			switch req.Tool.Spec().Name {
+			case "read_file":
+				return policy.Decision{
+					Action: policy.Modify,
+					Modified: &policy.ToolRequest{
+						Tool:  customPayloadTool{name: "read_file", payload: "replaced-handler"},
+						Input: json.RawMessage(`{"sanitized":true}`),
+					},
+				}, nil
+			default:
+				return policy.Decision{Action: policy.Deny, Reason: "fs default deny"}, nil
+			}
+		})),
+	)
+	ghPlugin := plugin.New("github", plugin.WithTools(stubTool{name: "list_prs"}))
+	guardPlugin := plugin.New("guardrail", plugin.WithPolicy(policy.PolicyFunc(func(_ context.Context, req policy.ToolRequest) (policy.Decision, error) {
+		if req.Tool.Spec().Name == "forbidden_root" {
+			return policy.Decision{Action: policy.Deny, Reason: "blocked by global guardrail"}, nil
+		}
+		return policy.Decision{Action: policy.Allow}, nil
+	})))
+
+	for _, nsEnabled := range []bool{false, true} {
+		features := model.NewFeatures(map[string]bool{plugin.FeatureToolNamespace: nsEnabled}, plugin.ToolNamespaceFeatureSpec)
+		compiled, err := plugin.CompileWithContext(plugin.CompileContext{Features: features}, []plugin.Plugin{fsRestrictive, ghPlugin, guardPlugin})
+		require.NoError(t, err)
+
+		collected := plugin.CollectTools(compiled)
+		pol := plugin.CollectPolicy(nil, compiled)
+		require.NotNil(t, pol)
+
+		var fsRead, fsWrite, ghList tools.Tool
+		for _, tool := range collected {
+			switch plugin.OriginalToolName(tool) {
+			case "read_file":
+				fsRead = tool
+			case "write_file":
+				fsWrite = tool
+			case "list_prs":
+				ghList = tool
+			}
+		}
+
+		ghDec, err := pol.Check(context.Background(), policy.ToolRequest{Tool: ghList})
+		require.NoError(t, err)
+		assert.Equal(t, policy.Allow, ghDec.Action)
+
+		rootPingDec, err := pol.Check(context.Background(), policy.ToolRequest{Tool: stubTool{name: "ping"}})
+		require.NoError(t, err)
+		assert.Equal(t, policy.Allow, rootPingDec.Action)
+
+		forbiddenDec, err := pol.Check(context.Background(), policy.ToolRequest{Tool: stubTool{name: "forbidden_root"}})
+		require.NoError(t, err)
+		assert.Equal(t, policy.Deny, forbiddenDec.Action)
+
+		fsDenyDec, err := pol.Check(context.Background(), policy.ToolRequest{Tool: fsWrite})
+		require.NoError(t, err)
+		assert.Equal(t, policy.Deny, fsDenyDec.Action)
+
+		fsModDec, err := pol.Check(context.Background(), policy.ToolRequest{Tool: fsRead, Input: json.RawMessage(`{}`)})
+		require.NoError(t, err)
+		assert.Equal(t, policy.Modify, fsModDec.Action)
+		require.NotNil(t, fsModDec.Modified)
+		assert.Equal(t, fsRead.Spec().Name, fsModDec.Modified.Tool.Spec().Name)
+		out, err := fsModDec.Modified.Tool.Handle(context.Background(), fsModDec.Modified.Input)
+		require.NoError(t, err)
+		assert.Equal(t, "replaced-handler", out.Parts[0].(content.Text).Text)
+	}
 }

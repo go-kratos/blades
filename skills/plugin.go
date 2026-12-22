@@ -163,15 +163,41 @@ func (p *Plugin) Merge(other plugin.Plugin) (plugin.Plugin, error) {
 	if o.err != nil {
 		return nil, o.err
 	}
-	if p.ListToolName() != o.ListToolName() || p.LoadToolName() != o.LoadToolName() || p.LoadResourceToolName() != o.LoadResourceToolName() {
-		return nil, fmt.Errorf("skills: cannot merge plugins %q with conflicting tool names", p.Name())
+	mergedCfg, err := mergeSkillsPluginConfig(p.Name(), p.cfg, o.cfg)
+	if err != nil {
+		return nil, err
 	}
 	combined := append(slices.Clone(p.skills), o.skills...)
-	merged := compileSkillsPlugin(combined, p.cfg)
+	merged := compileSkillsPlugin(combined, mergedCfg)
 	if merged.err != nil {
 		return nil, merged.err
 	}
 	return merged, nil
+}
+
+func mergeSkillsPluginConfig(name string, base, other pluginConfig) (pluginConfig, error) {
+	if base.toolset.listToolName != other.toolset.listToolName ||
+		base.toolset.loadToolName != other.toolset.loadToolName ||
+		base.toolset.loadResourceToolName != other.toolset.loadResourceToolName {
+		return pluginConfig{}, fmt.Errorf("skills: cannot merge plugins %q with conflicting tool names", name)
+	}
+	if base.toolset.customInstruction && other.toolset.customInstruction &&
+		base.toolset.systemInstruction != other.toolset.systemInstruction {
+		return pluginConfig{}, fmt.Errorf("skills: cannot merge plugins %q with conflicting system instructions", name)
+	}
+	if !base.toolset.customInstruction && other.toolset.customInstruction {
+		base.toolset.customInstruction = true
+		base.toolset.systemInstruction = other.toolset.systemInstruction
+	}
+	if base.toolNameMaxLen != other.toolNameMaxLen {
+		if base.toolNameMaxLen != plugin.DefaultToolNameMaxLength && other.toolNameMaxLen != plugin.DefaultToolNameMaxLength {
+			return pluginConfig{}, fmt.Errorf("skills: cannot merge plugins %q with conflicting tool name max lengths", name)
+		}
+		if base.toolNameMaxLen == plugin.DefaultToolNameMaxLength {
+			base.toolNameMaxLen = other.toolNameMaxLen
+		}
+	}
+	return base, nil
 }
 
 func (p *Plugin) Prompt() prompt.Builder {

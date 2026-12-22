@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"strings"
 
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
@@ -19,12 +20,12 @@ type Base struct {
 }
 
 func NewBase(name string) Base {
-	return Base{name: name}
+	return Base{name: strings.TrimSpace(name)}
 }
 
 func (b Base) Name() string { return b.name }
 
-func (b *Base) SetName(name string) { b.name = name }
+func (b *Base) SetName(name string) { b.name = strings.TrimSpace(name) }
 
 type Validator interface {
 	Validate() error

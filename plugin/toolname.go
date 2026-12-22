@@ -54,6 +54,7 @@ type namespacedTool struct {
 	origName   string
 	wireName   string
 	maxLen     int
+	mangled    bool
 }
 
 type scheduledNamespacedTool struct {
@@ -171,11 +172,18 @@ func matchUniqueCandidate(candidates []ToolName, pred func(ToolName) bool) (Tool
 	return found, hasOne
 }
 
-func MangleTool(t tools.Tool, pluginName string) tools.Tool {
-	return MangleToolWithMaxLen(t, pluginName, DefaultToolNameMaxLength)
+func extractInternalNamespacedTool(t tools.Tool) (namespacedTool, bool) {
+	switch v := t.(type) {
+	case namespacedTool:
+		return v, true
+	case scheduledNamespacedTool:
+		return v.namespacedTool, true
+	default:
+		return namespacedTool{}, false
+	}
 }
 
-func MangleToolWithMaxLen(t tools.Tool, pluginName string, maxLen int) tools.Tool {
+func TagTool(t tools.Tool, pluginName string) tools.Tool {
 	if t == nil || pluginName == "" {
 		return t
 	}
@@ -184,17 +192,45 @@ func MangleToolWithMaxLen(t tools.Tool, pluginName string, maxLen int) tools.Too
 	}
 	scoped := tools.DefaultScheduleScope(t, pluginName)
 	origName := scoped.Spec().Name
-	wireName := MangleToolNameWithMaxLen(pluginName, origName, maxLen)
-	return wrapNamespacedTool(scoped, pluginName, origName, wireName, maxLen)
+	return wrapNamespacedTool(scoped, pluginName, origName, origName, 0, false)
 }
 
-func wrapNamespacedTool(inner tools.Tool, pluginName, origName, wireName string, maxLen int) tools.Tool {
+func MangleTool(t tools.Tool, pluginName string) tools.Tool {
+	return MangleToolWithMaxLen(t, pluginName, DefaultToolNameMaxLength)
+}
+
+func MangleToolWithMaxLen(t tools.Tool, pluginName string, maxLen int) tools.Tool {
+	if t == nil || pluginName == "" {
+		return t
+	}
+	if nt, ok := extractInternalNamespacedTool(t); ok {
+		if nt.mangled {
+			return t
+		}
+		owner := nt.pluginName
+		if owner == "" {
+			owner = pluginName
+		}
+		wireName := MangleToolNameWithMaxLen(owner, nt.origName, maxLen)
+		return wrapNamespacedTool(nt.inner, owner, nt.origName, wireName, maxLen, true)
+	}
+	if _, ok := t.(NamespacedTool); ok {
+		return t
+	}
+	scoped := tools.DefaultScheduleScope(t, pluginName)
+	origName := scoped.Spec().Name
+	wireName := MangleToolNameWithMaxLen(pluginName, origName, maxLen)
+	return wrapNamespacedTool(scoped, pluginName, origName, wireName, maxLen, true)
+}
+
+func wrapNamespacedTool(inner tools.Tool, pluginName, origName, wireName string, maxLen int, mangled bool) tools.Tool {
 	base := namespacedTool{
 		inner:      inner,
 		pluginName: pluginName,
 		origName:   origName,
 		wireName:   wireName,
 		maxLen:     maxLen,
+		mangled:    mangled,
 	}
 	if st, ok := inner.(tools.ScheduledTool); ok {
 		return scheduledNamespacedTool{namespacedTool: base, scheduled: st}
@@ -227,12 +263,34 @@ func UnwrapTool(t tools.Tool) tools.Tool {
 }
 
 func RewriteInnerTool(t tools.Tool, fn func(tools.Tool) tools.Tool) tools.Tool {
+	if raw, ok := extractInternalNamespacedTool(t); ok {
+		updated := fn(raw.inner)
+		return wrapNamespacedTool(updated, raw.pluginName, raw.origName, raw.wireName, raw.maxLen, raw.mangled)
+	}
 	nt, ok := t.(NamespacedTool)
 	if !ok {
 		return fn(t)
 	}
 	updated := fn(nt.Unwrap())
-	return wrapNamespacedTool(updated, nt.PluginName(), nt.OriginalName(), nt.Spec().Name, nt.MaxNameLength())
+	return wrapNamespacedTool(updated, nt.PluginName(), nt.OriginalName(), nt.Spec().Name, nt.MaxNameLength(), nt.Spec().Name != nt.OriginalName())
+}
+
+func rewrapModifiedTool(originalWrapper, replacement tools.Tool) tools.Tool {
+	nt, ok := originalWrapper.(NamespacedTool)
+	if !ok {
+		return replacement
+	}
+	mangled := isMangledTool(originalWrapper)
+	scoped := tools.DefaultScheduleScope(replacement, nt.PluginName())
+	return wrapNamespacedTool(scoped, nt.PluginName(), nt.OriginalName(), originalWrapper.Spec().Name, nt.MaxNameLength(), mangled)
+}
+
+func isMangledTool(t tools.Tool) bool {
+	if raw, ok := extractInternalNamespacedTool(t); ok {
+		return raw.mangled
+	}
+	nt, ok := t.(NamespacedTool)
+	return ok && t.Spec().Name != nt.OriginalName()
 }
 
 func MatchesToolCallName(callName, pluginName, toolName string) bool {
@@ -262,7 +320,7 @@ func NormalizeToolNameComponent(name string) string {
 }
 
 func IsValidToolNameComponent(name string) bool {
-	if name == "" {
+	if name == "" || strings.Contains(name, ToolNameSeparator) || strings.HasPrefix(name, ToolNameHashPrefix) {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
@@ -451,7 +509,7 @@ func hasNamespacedTools(plugins []Plugin, allTools []tools.Tool) bool {
 		}
 	}
 	for _, t := range allTools {
-		if _, ok := t.(NamespacedTool); ok {
+		if isMangledTool(t) {
 			return true
 		}
 	}

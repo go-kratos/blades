@@ -142,6 +142,7 @@ func (r Runtime) executeSingle(ctx context.Context, call content.ToolUse) Result
 			if decision.Modified.Tool == nil || decision.Modified.Tool.Spec().Name != tool.Spec().Name {
 				return toolErrorResult(call, "policy modify changed tool", errors.New("policy modify changed tool"))
 			}
+			tool = decision.Modified.Tool
 			input = decision.Modified.Input
 		default:
 			return toolErrorResult(call, "unknown policy action: "+string(decision.Action), errors.New("unknown policy action: "+string(decision.Action)))

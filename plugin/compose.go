@@ -223,7 +223,7 @@ func CollectTools(plugins []Plugin) []tools.Tool {
 			if t == nil {
 				continue
 			}
-			out = append(out, tools.DefaultScheduleScope(t, scope))
+			out = append(out, TagTool(t, scope))
 		}
 	}
 	return out
@@ -242,13 +242,41 @@ func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
 
 func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
 	policies := make([]policy.Policy, 0, len(plugins)+1)
+	allScoped := agentPolicy == nil
 	for _, p := range plugins {
-		if pp, ok := p.(PolicyProvider); ok {
-			policies = append(policies, scopePolicy(pp.Policy(), p.Name()))
+		pp, ok := p.(PolicyProvider)
+		if !ok {
+			continue
 		}
+		pol := pp.Policy()
+		if pol == nil {
+			continue
+		}
+		if isScopedPolicy(pol) {
+			policies = append(policies, pol)
+			continue
+		}
+		if pluginOwnsTools(p) {
+			policies = append(policies, scopePolicy(pol, p.Name()))
+			continue
+		}
+		allScoped = false
+		policies = append(policies, pol)
 	}
 	policies = append(policies, agentPolicy)
-	return ChainPolicies(policies...)
+	chained := ChainPolicies(policies...)
+	if chained != nil && allScoped && !isScopedPolicy(chained) {
+		return scopedPolicyGroup{Policy: chained}
+	}
+	return chained
+}
+
+func pluginOwnsTools(p Plugin) bool {
+	if tp, ok := p.(ToolProvider); ok && len(tp.Tools()) > 0 {
+		return true
+	}
+	rp, ok := p.(ResolverProvider)
+	return ok && rp.Resolver() != nil
 }
 
 func ChainPolicies(policies ...policy.Policy) policy.Policy {
@@ -264,8 +292,36 @@ func ChainPolicies(policies ...policy.Policy) policy.Policy {
 	case 1:
 		return nonNil[0]
 	default:
-		return policy.Chain(nonNil...)
+		return chainedPolicy{policies: nonNil}
 	}
+}
+
+type chainedPolicy struct {
+	policies []policy.Policy
+}
+
+func (c chainedPolicy) Check(ctx context.Context, req policy.ToolRequest) (policy.Decision, error) {
+	cur := req
+	modified := false
+	for _, p := range c.policies {
+		d, err := p.Check(ctx, cur)
+		if err != nil {
+			return policy.Decision{Action: policy.Deny, Reason: err.Error()}, err
+		}
+		switch d.Action {
+		case policy.Deny, policy.Ask:
+			return d, nil
+		case policy.Modify:
+			if d.Modified != nil {
+				cur = *d.Modified
+				modified = true
+			}
+		}
+	}
+	if modified {
+		return policy.Decision{Action: policy.Modify, Modified: &cur}, nil
+	}
+	return policy.Decision{Action: policy.Allow}, nil
 }
 
 func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
@@ -488,31 +544,43 @@ func (c compositeHook) AfterTurn(ctx context.Context, t *hook.Turn, summary *hoo
 	return nil
 }
 
+type scopedPolicyGroup struct {
+	policy.Policy
+}
+
 type scopedPolicy struct {
 	inner policy.Policy
 	scope string
 }
 
+func isScopedPolicy(pol policy.Policy) bool {
+	switch pol.(type) {
+	case scopedPolicy, scopedPolicyGroup:
+		return true
+	default:
+		return false
+	}
+}
+
 func scopePolicy(pol policy.Policy, scope string) policy.Policy {
-	if pol == nil || scope == "" {
+	if pol == nil || scope == "" || isScopedPolicy(pol) {
 		return pol
 	}
 	return scopedPolicy{inner: pol, scope: scope}
 }
 
 func (p scopedPolicy) Check(ctx context.Context, req policy.ToolRequest) (policy.Decision, error) {
-	nt, ok := req.Tool.(NamespacedTool)
-	if !ok || nt.PluginName() != p.scope {
-		return p.inner.Check(ctx, req)
+	if ToolPluginName(req.Tool) != p.scope {
+		return policy.Decision{Action: policy.Allow}, nil
 	}
-	unwrapped := nt.Unwrap()
+	unwrapped := UnwrapTool(req.Tool)
 	dec, err := p.inner.Check(ctx, policy.ToolRequest{Tool: unwrapped, Input: req.Input})
 	if err != nil {
 		return dec, err
 	}
 	if dec.Action == policy.Modify && dec.Modified != nil && dec.Modified.Tool != nil && dec.Modified.Tool.Spec().Name == unwrapped.Spec().Name {
 		modified := *dec.Modified
-		modified.Tool = req.Tool
+		modified.Tool = rewrapModifiedTool(req.Tool, dec.Modified.Tool)
 		dec.Modified = &modified
 	}
 	return dec, nil
@@ -564,7 +632,7 @@ func (r scopedResolver) Resolve(ctx context.Context, name string) (tools.Tool, e
 		if err != nil || t == nil {
 			return t, err
 		}
-		return tools.DefaultScheduleScope(t, r.scope), nil
+		return TagTool(t, r.scope), nil
 	}
 	return r.resolveNamespaced(ctx, name)
 }
@@ -618,7 +686,7 @@ func (r scopedResolver) wrapTools(ts []tools.Tool) []tools.Tool {
 			out = append(out, MangleToolWithMaxLen(t, r.scope, r.maxLen))
 			continue
 		}
-		out = append(out, tools.DefaultScheduleScope(t, r.scope))
+		out = append(out, TagTool(t, r.scope))
 	}
 	return out
 }

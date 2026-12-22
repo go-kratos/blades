@@ -447,4 +447,17 @@ func TestSkillsPluginCustomNameAndToolNames(t *testing.T) {
 	assert.Equal(t, "list_ops_skills", toolsList[0].Spec().Name)
 	assert.Equal(t, "load_ops_skill", toolsList[1].Spec().Name)
 	assert.Equal(t, "load_ops_resource", toolsList[2].Spec().Name)
+
+	const compileTimeInstruction = DefaultSystemInstruction
+	assert.NotEmpty(t, compileTimeInstruction)
+
+	pBase := NewPlugin([]Skill{skill})
+	pCustom := NewPlugin([]Skill{}, WithSystemInstruction("Custom skills guideline."))
+	merged, err := pBase.Merge(pCustom)
+	require.NoError(t, err)
+	assert.Contains(t, merged.(*Plugin).Toolset().Instruction(), "Custom skills guideline.")
+
+	pConflict := NewPlugin([]Skill{}, WithSystemInstruction("Conflicting skills guideline."))
+	_, err = merged.(*Plugin).Merge(pConflict)
+	assert.ErrorContains(t, err, "conflicting system instructions")
 }

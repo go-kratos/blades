@@ -147,14 +147,33 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 func TestActivatorFromToolsAndMerge(t *testing.T) {
 	t.Parallel()
 
+	const compileTimeCheck = activator.DefaultSystemInstruction
+	assert.NotEmpty(t, compileTimeCheck)
+
 	p1 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t1", desc: "Tool 1"}))
-	p2 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t2", desc: "Tool 2"}))
+	p2 := activator.NewPlugin(
+		activator.FromTools(dummyTool{name: "t2", desc: "Tool 2"}),
+		activator.WithSystemInstruction("Custom merged activator prompt."),
+		activator.WithAnchorInstructions(true),
+	)
 	merged, err := p1.Merge(p2)
 	require.NoError(t, err)
 
 	mp := merged.(*activator.Plugin)
 	require.NoError(t, mp.Validate())
 	assert.Len(t, mp.Tools(), 3)
+	parts, err := mp.Prompt().Build(context.Background())
+	require.NoError(t, err)
+	promptText, err := prompt.JoinText(parts)
+	require.NoError(t, err)
+	assert.Equal(t, "Custom merged activator prompt.", promptText)
+
+	pConflict := activator.NewPlugin(
+		activator.FromTools(dummyTool{name: "t3", desc: "Tool 3"}),
+		activator.WithSystemInstruction("Different custom prompt."),
+	)
+	_, err = mp.Merge(pConflict)
+	assert.ErrorContains(t, err, "conflicting system instructions")
 }
 
 func TestActivatorCustomPluginAndToolNames(t *testing.T) {

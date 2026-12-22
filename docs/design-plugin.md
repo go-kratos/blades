@@ -80,7 +80,7 @@ flowchart TD
 
 #### 1. `plugin/` 核心接口与组合器
 
-`plugin/` 仅向下依赖 `content`、`tools`、`model`、`prompt`、`policy`、`hook`，不反向依赖根包 `blades`，保持包依赖图严格有向无环：
+`plugin/` 仅向下依赖 `content`、`tools`、`model`、`prompt`、`policy`、`hook` 与 `github.com/go-kratos/feature`，不反向依赖根包 `blades`，保持包依赖图严格有向无环：
 
 ```go
 package plugin
@@ -209,7 +209,7 @@ func SerializeBy(t Tool, arg string) Tool
 
 新增 `github.com/go-kratos/blades/plugin/activator`，将大批量工具、MCP 工具集或其他重型插件转为按需披露：
 
-- **`activator.Entry`**：描述一个可按需激活的单元（`ID`、`Name`、`Description`、`Instructions`、`Tools []tools.Tool`），并提供便捷构造器 `activator.FromTools(ts...)` 与 `activator.FromPlugin(p, desc)`。
+- **`activator.Entry`**：描述一个可按需激活的单元（`ID`、`Name`、`Description`、`Instructions`、`Tools []tools.Tool`），并提供便捷构造器 `activator.FromTools(ts...)` 与 `activator.EntryFromPlugin(p, desc)`。
 - **固定前缀友好设计**：
   - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_tools"`），可在同一 Agent 上并存多个独立激活器实例。
   - `Prompt()` 仅向 `<tools>` 系统块注入静态的激活指引，`ContextInjector()` 通过 `plugin.FirstUserText` 将 `<available_tools>` XML 目录注入首条用户消息副本，运行期绝不改写 `Request.System`。
