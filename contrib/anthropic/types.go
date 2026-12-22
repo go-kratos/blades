@@ -39,6 +39,38 @@ func convertPartsToContent(parts []content.Part) []anthropic.ContentBlockParamUn
 	return out
 }
 
+func convertToolRolePartsToContent(
+	parts []content.Part,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+) ([]anthropic.ContentBlockParamUnion, error) {
+	if len(anchors) == 0 {
+		return convertPartsToContent(parts), nil
+	}
+	anchorByCallID := make(map[string]model.ResolvedToolAnchor, len(anchors))
+	for _, a := range anchors {
+		anchorByCallID[a.AfterToolCallID] = a
+	}
+	var out []anthropic.ContentBlockParamUnion
+	for _, part := range parts {
+		result, ok := part.(content.ToolResult)
+		if !ok {
+			out = append(out, convertPartsToContent([]content.Part{part})...)
+			continue
+		}
+		resultText := textFromParts(result.Parts)
+		if anchor, anchored := anchorByCallID[result.ID]; anchored {
+			addedBlock, err := model.FormatToolsAddedBlock(notice, anchor)
+			if err != nil {
+				return nil, err
+			}
+			resultText = model.AppendToolsAddedText(resultText, addedBlock)
+		}
+		out = append(out, anthropic.NewToolResultBlock(result.ID, resultText, result.IsError))
+	}
+	return out, nil
+}
+
 // convertBladesToolsToClaude converts Blades tool specs to Claude ToolUnionParams.
 func convertBladesToolsToClaude(toolSpecs []tools.ToolSpec) ([]anthropic.ToolUnionParam, error) {
 	toolParams, err := convertBladesToolsToClaudeParams(toolSpecs)

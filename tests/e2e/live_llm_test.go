@@ -31,7 +31,7 @@ type liveEnvConfig struct {
 	baseURL      string
 	modelName    string
 	gates        map[string]bool
-	anchoring    openai.ResponsesToolAnchoringMode
+	anchoring    string
 }
 
 func loadLiveEnvOrSkip(t *testing.T) liveEnvConfig {
@@ -79,13 +79,18 @@ func loadLiveEnvOrSkip(t *testing.T) liveEnvConfig {
 		gates = make(map[string]bool)
 	}
 
+	anchoring := strings.TrimSpace(os.Getenv("BLADES_E2E_TOOL_ANCHORING"))
+	if anchoring == "" {
+		anchoring = strings.TrimSpace(os.Getenv("BLADES_E2E_RESPONSES_ANCHORING"))
+	}
+
 	return liveEnvConfig{
 		providerType: providerType,
 		apiKey:       apiKey,
 		baseURL:      baseURL,
 		modelName:    modelName,
 		gates:        gates,
-		anchoring:    openai.ResponsesToolAnchoringMode(strings.TrimSpace(os.Getenv("BLADES_E2E_RESPONSES_ANCHORING"))),
+		anchoring:    anchoring,
 	}
 }
 
@@ -115,7 +120,7 @@ func (c liveEnvConfig) newProvider(extraGates map[string]bool) (model.Provider, 
 			opts = append(opts, openai.WithResponsesBaseURL(c.baseURL))
 		}
 		if c.anchoring != "" {
-			opts = append(opts, openai.WithResponsesToolAnchoring(c.anchoring))
+			opts = append(opts, openai.WithResponsesToolAnchoring(openai.ResponsesToolAnchoringMode(c.anchoring)))
 		}
 		return openai.NewResponses(c.modelName, opts...), mergedGates
 	case "anthropic":
@@ -125,6 +130,9 @@ func (c liveEnvConfig) newProvider(extraGates map[string]bool) (model.Provider, 
 		}
 		if c.baseURL != "" {
 			opts = append(opts, anthropic.WithBaseURL(c.baseURL))
+		}
+		if c.anchoring != "" {
+			opts = append(opts, anthropic.WithToolAnchoring(anthropic.ToolAnchoringMode(c.anchoring)))
 		}
 		return anthropic.NewModel(c.modelName, opts...), mergedGates
 	default:

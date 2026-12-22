@@ -35,6 +35,7 @@ const (
 	// ResponsesToolAnchoringToolSearch declares anchored tools via synthetic client
 	// tool_search_call / tool_search_output items (with defer_loading: true).
 	ResponsesToolAnchoringToolSearch ResponsesToolAnchoringMode = "tool_search"
+	ResponsesToolAnchoringToolsAdded ResponsesToolAnchoringMode = "tools_added"
 )
 
 type ResponsesConfig struct {
@@ -249,7 +250,7 @@ func (m *responseModel) resolveToolAnchoringMode() ResponsesToolAnchoringMode {
 	switch m.config.ToolAnchoring {
 	case ResponsesToolAnchoringOff:
 		return ""
-	case ResponsesToolAnchoringAdditionalTools, ResponsesToolAnchoringToolSearch:
+	case ResponsesToolAnchoringAdditionalTools, ResponsesToolAnchoringToolSearch, ResponsesToolAnchoringToolsAdded:
 		return m.config.ToolAnchoring
 	default:
 		if m.features.Enabled(model.FeatureInlineTools) {
@@ -433,14 +434,29 @@ func (m *responseModel) toResponseInputItemsWithAnchors(
 			}
 		}
 	case model.RoleTool:
+		var anchorByCallID map[string]model.ResolvedToolAnchor
+		if mode == ResponsesToolAnchoringToolsAdded && len(anchors) > 0 {
+			anchorByCallID = make(map[string]model.ResolvedToolAnchor, len(anchors))
+			for _, a := range anchors {
+				anchorByCallID[a.AfterToolCallID] = a
+			}
+		}
 		var userParts []content.Part
 		for _, part := range msg.Parts {
 			if result, ok := part.(content.ToolResult); ok {
+				outputText := textFromParts(result.Parts)
+				if anchor, anchored := anchorByCallID[result.ID]; anchored {
+					addedBlock, err := formatChatToolsAddedBlock(notice, anchor)
+					if err != nil {
+						return nil, err
+					}
+					outputText = model.AppendToolsAddedText(outputText, addedBlock)
+				}
 				items = append(items, responses.ResponseInputItemUnionParam{
 					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
 						CallID: param.NewOpt(result.ID),
 						Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
-							OfString: param.NewOpt(textFromParts(result.Parts)),
+							OfString: param.NewOpt(outputText),
 						},
 					},
 				})
@@ -448,7 +464,7 @@ func (m *responseModel) toResponseInputItemsWithAnchors(
 			}
 			userParts = append(userParts, part)
 		}
-		if len(anchors) > 0 && mode != "" && mode != ResponsesToolAnchoringOff {
+		if len(anchors) > 0 && mode != "" && mode != ResponsesToolAnchoringOff && mode != ResponsesToolAnchoringToolsAdded {
 			inlineItems, err := buildResponseInlineToolItems(anchors, notice, mode)
 			if err != nil {
 				return nil, err

@@ -408,11 +408,7 @@ func (m *chatModel) toToolMessagesWithAnchors(
 				if err != nil {
 					return nil, err
 				}
-				if contentText == "" {
-					contentText = addedBlock
-				} else {
-					contentText = contentText + "\n" + addedBlock
-				}
+				contentText = model.AppendToolsAddedText(contentText, addedBlock)
 			}
 			messages = append(messages, openai.ToolMessage(contentText, result.ID))
 			continue

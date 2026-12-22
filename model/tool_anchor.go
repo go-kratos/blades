@@ -1,7 +1,10 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
+	"text/template"
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/tools"
@@ -185,4 +188,76 @@ func appendOrMergeResolvedAnchor(existing []ResolvedToolAnchor, next ResolvedToo
 		}
 	}
 	return append(existing, next)
+}
+
+type inlineToolsAddedSpec struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+var toolsAddedBlockTmpl = template.Must(template.New("tools_added").Parse("<tools_added>\n{{range .}}{{.}}\n{{end}}</tools_added>"))
+
+func FormatToolsAddedBlock(notice string, anchor ResolvedToolAnchor) (string, error) {
+	lines := make([]string, 0, len(anchor.Tools)+1)
+	if header := joinInlineHeader(notice, anchor.Instructions); header != "" {
+		lines = append(lines, header)
+	}
+	for _, spec := range anchor.Tools {
+		params := marshalSchemaOrDefault(spec.InputSchema)
+		line, err := json.Marshal(inlineToolsAddedSpec{
+			Name:        spec.Name,
+			Description: spec.Description,
+			Parameters:  params,
+		})
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, string(line))
+	}
+	var buf bytes.Buffer
+	if err := toolsAddedBlockTmpl.Execute(&buf, lines); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func AppendToolsAddedText(base, addedBlock string) string {
+	if addedBlock == "" {
+		return base
+	}
+	if base == "" {
+		return addedBlock
+	}
+	return base + "\n" + addedBlock
+}
+
+func joinInlineHeader(notice string, instructions ...string) string {
+	var parts []string
+	if notice != "" {
+		parts = append(parts, notice)
+	}
+	for _, inst := range instructions {
+		trimmed := strings.TrimSpace(inst)
+		if trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func marshalSchemaOrDefault(schema any) map[string]any {
+	fallback := map[string]any{"type": "object"}
+	if schema == nil {
+		return fallback
+	}
+	b, err := json.Marshal(schema)
+	if err != nil {
+		return fallback
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil || len(m) == 0 {
+		return fallback
+	}
+	return m
 }

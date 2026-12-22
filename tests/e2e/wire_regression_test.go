@@ -209,6 +209,7 @@ func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 	for _, mode := range []openai.ResponsesToolAnchoringMode{
 		openai.ResponsesToolAnchoringAdditionalTools,
 		openai.ResponsesToolAnchoringToolSearch,
+		openai.ResponsesToolAnchoringToolsAdded,
 	} {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
@@ -273,6 +274,10 @@ func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 				assert.Contains(t, rawInput1, `"tool_search_call"`)
 				assert.Contains(t, rawInput1, `"tool_search_output"`)
 				assert.Contains(t, rawInput1, `"defer_loading":true`)
+			case openai.ResponsesToolAnchoringToolsAdded:
+				assert.Contains(t, rawInput1, `<tools_added>`)
+				assert.Contains(t, rawInput1, `\"name\":\"github____list_prs\"`)
+				assert.NotContains(t, rawInput1, `"additional_tools"`)
 			}
 		})
 	}
@@ -281,54 +286,75 @@ func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 func TestFullStackWireAnthropicActivatorInlineToolsAndPromptCache(t *testing.T) {
 	t.Parallel()
 
-	var (
-		turn      atomic.Int32
-		ghInvoked atomic.Int32
-		rec       wireRecorder
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec.record(r)
-		w.Header().Set("Content-Type", "text/event-stream")
-		step := turn.Add(1)
-		switch step {
-		case 1:
-			writeAnthropicToolSSE(w, "toolu_act_1", "activator____activate_plugins", `{"identifiers":["github"],"reason":"list open PRs"}`)
-		case 2:
-			writeAnthropicToolSSE(w, "toolu_gh_1", "github____list_prs", `{"repo":"go-kratos/blades"}`)
-		default:
-			writeAnthropicTextSSE(w, "Anthropic PR #269 is open.")
-		}
-	}))
-	defer srv.Close()
+	for _, mode := range []anthropic.ToolAnchoringMode{
+		anthropic.ToolAnchoringToolAddition,
+		anthropic.ToolAnchoringToolsAdded,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
 
-	gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true,ToolNamespace=true")
-	require.NoError(t, err)
+			var (
+				turn      atomic.Int32
+				ghInvoked atomic.Int32
+				rec       wireRecorder
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				step := turn.Add(1)
+				switch step {
+				case 1:
+					writeAnthropicToolSSE(w, "toolu_act_1", "activator____activate_plugins", `{"identifiers":["github"],"reason":"list open PRs"}`)
+				case 2:
+					writeAnthropicToolSSE(w, "toolu_gh_1", "github____list_prs", `{"repo":"go-kratos/blades"}`)
+				default:
+					writeAnthropicTextSSE(w, "Anthropic PR #269 is open.")
+				}
+			}))
+			defer srv.Close()
 
-	provider := anthropic.NewModel(
-		"claude-sonnet-4-5",
-		anthropic.WithBaseURL(srv.URL),
-		anthropic.WithAPIKey("test-key"),
-		anthropic.WithFeatures(gates),
-	)
-	agent, err := blades.NewAgent(
-		"assistant",
-		blades.WithModel(provider),
-		blades.WithFeatures(gates),
-		blades.WithPlugins(buildTestActivatorWithGitHub(&ghInvoked)),
-	)
-	require.NoError(t, err)
+			gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true,ToolNamespace=true")
+			require.NoError(t, err)
 
-	reply, err := runSinglePrompt(context.Background(), agent, "List PRs")
-	require.NoError(t, err)
-	assert.Equal(t, "Anthropic PR #269 is open.", reply)
-	assert.Equal(t, int32(1), ghInvoked.Load())
+			provider := anthropic.NewModel(
+				"claude-sonnet-4-5",
+				anthropic.WithBaseURL(srv.URL),
+				anthropic.WithAPIKey("test-key"),
+				anthropic.WithFeatures(gates),
+				anthropic.WithToolAnchoring(mode),
+			)
+			agent, err := blades.NewAgent(
+				"assistant",
+				blades.WithModel(provider),
+				blades.WithFeatures(gates),
+				blades.WithPlugins(buildTestActivatorWithGitHub(&ghInvoked)),
+			)
+			require.NoError(t, err)
 
-	reqs := rec.list()
-	require.Len(t, reqs, 3)
-	assert.Equal(t, gjson.GetBytes(reqs[0].body, "tools").Raw, gjson.GetBytes(reqs[1].body, "tools").Raw)
-	assert.Contains(t, strings.Join(reqs[1].header.Values("Anthropic-Beta"), ","), "inline-tools-2026-09-15")
-	assert.Contains(t, string(reqs[1].body), `"tool_addition"`)
-	assert.Contains(t, string(reqs[1].body), `"github____list_prs"`)
+			reply, err := runSinglePrompt(context.Background(), agent, "List PRs")
+			require.NoError(t, err)
+			assert.Equal(t, "Anthropic PR #269 is open.", reply)
+			assert.Equal(t, int32(1), ghInvoked.Load())
+
+			reqs := rec.list()
+			require.Len(t, reqs, 3)
+			assert.Equal(t, gjson.GetBytes(reqs[0].body, "tools").Raw, gjson.GetBytes(reqs[1].body, "tools").Raw)
+
+			switch mode {
+			case anthropic.ToolAnchoringToolAddition:
+				assert.Contains(t, strings.Join(reqs[1].header.Values("Anthropic-Beta"), ","), "inline-tools-2026-09-15")
+				assert.Contains(t, string(reqs[1].body), `"tool_addition"`)
+				assert.Contains(t, string(reqs[1].body), `"github____list_prs"`)
+			case anthropic.ToolAnchoringToolsAdded:
+				assert.NotContains(t, strings.Join(reqs[1].header.Values("Anthropic-Beta"), ","), "inline-tools-2026-09-15")
+				assert.NotContains(t, string(reqs[1].body), `"tool_addition"`)
+				toolResultTxt := gjson.GetBytes(reqs[1].body, "messages.2.content.0.content.0.text").Str
+				assert.Contains(t, toolResultTxt, "<tools_added>")
+				assert.Contains(t, toolResultTxt, `"name":"github____list_prs"`)
+				assert.Equal(t, 1, strings.Count(toolResultTxt, "Always pass owner/repo in repo."))
+			}
+		})
+	}
 }
 
 func writeOpenAIChatToolSSE(w http.ResponseWriter, callID, toolName, argsJSON string) {

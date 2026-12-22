@@ -1,12 +1,9 @@
 package openai
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
-	"text/template"
 
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
@@ -58,7 +55,7 @@ func buildToolSearchCallID(afterCallID string) string {
 		return toolSearchCallIDPrefix + s
 	}
 	sum := sha256.Sum256([]byte(afterCallID))
-	suffix := hex.EncodeToString(sum[:6]) // 12 hex chars
+	suffix := hex.EncodeToString(sum[:6])
 	maxBody := maxResponsesCallIDLen - len(toolSearchCallIDPrefix) - 1 - len(suffix)
 	if len(s) > maxBody {
 		s = s[:maxBody]
@@ -66,41 +63,8 @@ func buildToolSearchCallID(afterCallID string) string {
 	return toolSearchCallIDPrefix + s + "_" + suffix
 }
 
-type chatInlineToolSpec struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	Parameters  map[string]any `json:"parameters"`
-}
-
-var toolsAddedTmpl = template.Must(template.New("tools_added").Parse("<tools_added>\n{{range .}}{{.}}\n{{end}}</tools_added>"))
-
 func formatChatToolsAddedBlock(notice string, anchor model.ResolvedToolAnchor) (string, error) {
-	lines := make([]string, 0, len(anchor.Tools)+1)
-	if header := formatInlineNotice(notice, anchor.Instructions); header != "" {
-		lines = append(lines, header)
-	}
-	for _, spec := range anchor.Tools {
-		params := map[string]any{"type": "object"}
-		if spec.InputSchema != nil {
-			if m := schemaToMap(spec.InputSchema); len(m) > 0 {
-				params = m
-			}
-		}
-		line, err := json.Marshal(chatInlineToolSpec{
-			Name:        spec.Name,
-			Description: spec.Description,
-			Parameters:  params,
-		})
-		if err != nil {
-			return "", err
-		}
-		lines = append(lines, string(line))
-	}
-	var buf bytes.Buffer
-	if err := toolsAddedTmpl.Execute(&buf, lines); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
+	return model.FormatToolsAddedBlock(notice, anchor)
 }
 
 func mergeAnchorToolsAndInstructions(anchors []model.ResolvedToolAnchor) ([]tools.ToolSpec, []string) {

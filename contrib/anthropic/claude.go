@@ -21,6 +21,14 @@ const (
 	defaultMaxOutputTokens int64 = 4096
 )
 
+type ToolAnchoringMode string
+
+const (
+	ToolAnchoringOff          ToolAnchoringMode = "off"
+	ToolAnchoringToolAddition ToolAnchoringMode = "tool_addition"
+	ToolAnchoringToolsAdded   ToolAnchoringMode = "tools_added"
+)
+
 // Config holds configuration options for the Claude client.
 type Config struct {
 	BaseURL         string
@@ -43,7 +51,8 @@ type Config struct {
 	// request. Disabled by default.
 	CacheControl bool
 	// Features enables optional provider feature gates (all gates default to false).
-	Features map[string]bool
+	Features      map[string]bool
+	ToolAnchoring ToolAnchoringMode
 }
 
 // ModelOption configures a Claude model provider.
@@ -111,6 +120,12 @@ func WithFeatures(gates map[string]bool) ModelOption {
 			c.Features = make(map[string]bool, len(gates))
 		}
 		maps.Copy(c.Features, gates)
+	}
+}
+
+func WithToolAnchoring(mode ToolAnchoringMode) ModelOption {
+	return func(c *Config) {
+		c.ToolAnchoring = mode
 	}
 }
 
@@ -276,18 +291,17 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 			byMsgIndex map[int][]model.ResolvedToolAnchor
 			notice     string
 		)
-		if m.features.Enabled(model.FeatureInlineTools) {
+		anchoringMode := m.resolveToolAnchoringMode()
+		if anchoringMode != "" {
 			anchorReq := *req
 			anchorReq.Options = mergedOpts
 			toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
-			if len(byMsgIndex) > 0 && !canInsertClaudeInlineTools(req.Messages, byMsgIndex) {
-				// Abort to full req.Tools fallback if any anchored tool_result message
-				// is followed by a non-assistant message.
+			if anchoringMode == ToolAnchoringToolAddition && len(byMsgIndex) > 0 && !canInsertClaudeInlineTools(req.Messages, byMsgIndex) {
 				toolSpecs = req.Tools
 				byMsgIndex = nil
 			}
 		}
-		if len(byMsgIndex) > 0 {
+		if anchoringMode == ToolAnchoringToolAddition && len(byMsgIndex) > 0 {
 			callOpts = append(callOpts, sdkoption.WithHeaderAdd("anthropic-beta", inlineToolsBetaHeader))
 		}
 
@@ -302,21 +316,31 @@ func (m *Claude) toClaudeRequest(req *model.Request) (*anthropic.MessageNewParam
 			case model.RoleAssistant:
 				params.Messages = append(params.Messages, anthropic.NewAssistantMessage(convertPartsToContent(msg.Parts)...))
 			case model.RoleTool:
-				params.Messages = append(params.Messages, anthropic.NewUserMessage(convertPartsToContent(msg.Parts)...))
-			}
-			if anchors := byMsgIndex[idx]; len(anchors) > 0 {
-				var tailCache *inlineEphemeralCacheControl
-				if idx == lastMsgIdx && cachingEnabled {
-					tailCache = &inlineEphemeralCacheControl{
-						Type: "ephemeral",
-						TTL:  string(cacheBreakpoints.message.TTL),
-					}
+				var toolAnchors []model.ResolvedToolAnchor
+				if anchoringMode == ToolAnchoringToolsAdded {
+					toolAnchors = byMsgIndex[idx]
 				}
-				inlineMsg, err := buildInlineToolAdditionMessage(anchors, notice, tailCache)
+				contentBlocks, err := convertToolRolePartsToContent(msg.Parts, toolAnchors, notice)
 				if err != nil {
-					return params, nil, fmt.Errorf("converting inline tools: %w", err)
+					return params, nil, fmt.Errorf("converting tool parts: %w", err)
 				}
-				params.Messages = append(params.Messages, inlineMsg)
+				params.Messages = append(params.Messages, anthropic.NewUserMessage(contentBlocks...))
+			}
+			if anchoringMode == ToolAnchoringToolAddition {
+				if anchors := byMsgIndex[idx]; len(anchors) > 0 {
+					var tailCache *inlineEphemeralCacheControl
+					if idx == lastMsgIdx && cachingEnabled {
+						tailCache = &inlineEphemeralCacheControl{
+							Type: "ephemeral",
+							TTL:  string(cacheBreakpoints.message.TTL),
+						}
+					}
+					inlineMsg, err := buildInlineToolAdditionMessage(anchors, notice, tailCache)
+					if err != nil {
+						return params, nil, fmt.Errorf("converting inline tools: %w", err)
+					}
+					params.Messages = append(params.Messages, inlineMsg)
+				}
 			}
 		}
 		if len(toolSpecs) > 0 {
@@ -341,6 +365,20 @@ func lastNonNilMessageIndex(messages []*model.Message) int {
 		}
 	}
 	return -1
+}
+
+func (m *Claude) resolveToolAnchoringMode() ToolAnchoringMode {
+	switch m.config.ToolAnchoring {
+	case ToolAnchoringOff:
+		return ""
+	case ToolAnchoringToolAddition, ToolAnchoringToolsAdded:
+		return m.config.ToolAnchoring
+	default:
+		if m.features.Enabled(model.FeatureInlineTools) {
+			return ToolAnchoringToolAddition
+		}
+		return ""
+	}
 }
 
 func canInsertClaudeInlineTools(messages []*model.Message, byMsgIndex map[int][]model.ResolvedToolAnchor) bool {
