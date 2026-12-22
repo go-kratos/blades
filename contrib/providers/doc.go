@@ -23,12 +23,17 @@
 // Quick-reference matrix for verified models:
 //
 //	Model                  | Decoder Mode        | Primary Provider      | InlineTools | Anchoring Mode
-//	-----------------------|---------------------|-----------------------|-------------|------------------
+//	-----------------------|---------------------|-----------------------|-------------|------------------------------
 //	deepseek-v4.1-flash    | Unconstrained       | openai.NewChat        | true        | tools_added
 //	qwen3.8-flash          | Unconstrained       | openai.NewChat        | true        | tools_added / additional_tools
+//	step-5-preview         | Unconstrained       | openai.NewChat        | true        | tools_added
+//	hy4                    | Unconstrained       | openai.NewChat        | true        | tools_added
+//	hy4-flash              | Unconstrained       | openai.NewChat        | true        | tools_added
 //	kimi-k3.1-pro / k3.1   | Grammar-constrained | openai.NewResponses   | true        | additional_tools
 //	MiniMax-M4             | Grammar-constrained | openai.NewResponses   | true        | additional_tools
 //	glm-5.4                | Grammar-constrained | openai.NewResponses   | false       | (top-level tools)
+//	mimo-v2.6-flash        | Attention-sensitive | openai.NewChat        | false       | (top-level tools)
+//	mimo-v2.6-pro          | Alignment-guarded   | anthropic.NewModel    | false       | (top-level tools)
 //
 // # DeepSeek (deepseek-v4.1-flash)
 //
@@ -312,5 +317,165 @@
 //		anthropic.WithAPIKey(apiKey),
 //		anthropic.WithFeatures(gates),
 //		anthropic.WithToolAnchoring(anthropic.ToolAnchoringToolsAdded),
+//	)
+//
+// # StepFun (step-5-preview)
+//
+// Runtime traits:
+//   - Unconstrained tool-name decoding: reliably invokes newly disclosed tools
+//     declared via <tools_added> inside tool results without mutating top-level
+//     tools[].
+//   - Gateway pass-through: serving gateways strip Responses additional_tools
+//     and Anthropic tool_addition blocks and reject tool_search_call with HTTP
+//     400, while preserving standard tool output text across all protocols.
+//   - KV prefix caching: achieves ~58%–62% cumulative cache hit rates (up to
+//     ~92% peak turn hits on 256-token-aligned prefixes) with zero Turn-2 cache
+//     invalidation when InlineTools is enabled.
+//
+// Recommended primary setup — OpenAI Chat Completions (/v1/chat/completions):
+//
+//	gates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		model.FeatureInlineTools:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	provider := openai.NewChat(
+//		"step-5-preview",
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(gates),
+//	)
+//	agent, err := blades.NewAgent(
+//		"assistant",
+//		blades.WithModel(provider),
+//		blades.WithFeatures(gates),
+//		blades.WithPlugins(plugins...),
+//	)
+//
+// Alternative setups (/v1/responses and /v1/messages, explicitly using tools_added):
+//
+//	respProvider := openai.NewResponses(
+//		"step-5-preview",
+//		openai.WithResponsesBaseURL(baseURL),
+//		openai.WithResponsesAPIKey(apiKey),
+//		openai.WithResponsesFeatures(gates),
+//		openai.WithResponsesToolAnchoring(openai.ResponsesToolAnchoringToolsAdded),
+//	)
+//
+//	anthProvider := anthropic.NewModel(
+//		"step-5-preview",
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(gates),
+//		anthropic.WithToolAnchoring(anthropic.ToolAnchoringToolsAdded),
+//	)
+//
+// # Tencent Hunyuan (hy4 / hy4-flash)
+//
+// Runtime traits:
+//   - Unconstrained tool-name decoding: both hy4 and hy4-flash read <tools_added>
+//     JSON schemas from tool outputs and invoke newly disclosed tools directly.
+//   - Responses protocol caveat: Hunyuan /v1/responses gateways reject the
+//     default additional_tools item with HTTP 400 (and return empty output on
+//     tool_search_call), so callers using openai.NewResponses with InlineTools
+//     enabled MUST configure openai.ResponsesToolAnchoringToolsAdded explicitly.
+//     Similarly, Anthropic tool_addition blocks are stripped on /v1/messages, so
+//     configure anthropic.ToolAnchoringToolsAdded there as well.
+//   - KV prefix caching: 64-token-aligned prefix caching delivers ~62%–64%
+//     cumulative hit rates (>94% peak turn hits) on hy4-flash and ~53%–57%
+//     cumulative hit rates (~90% peak turn hits) on hy4, with openai.NewChat
+//     providing the lowest multi-turn latency on hy4.
+//
+// Recommended primary setup — OpenAI Chat Completions (/v1/chat/completions):
+//
+//	gates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		model.FeatureInlineTools:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	provider := openai.NewChat(
+//		"hy4", // or "hy4-flash"
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(gates),
+//	)
+//	agent, err := blades.NewAgent(
+//		"assistant",
+//		blades.WithModel(provider),
+//		blades.WithFeatures(gates),
+//		blades.WithPlugins(plugins...),
+//	)
+//
+// Alternative setups (/v1/responses and /v1/messages, requiring tools_added):
+//
+//	respProvider := openai.NewResponses(
+//		"hy4", // or "hy4-flash"
+//		openai.WithResponsesBaseURL(baseURL),
+//		openai.WithResponsesAPIKey(apiKey),
+//		openai.WithResponsesFeatures(gates),
+//		openai.WithResponsesToolAnchoring(openai.ResponsesToolAnchoringToolsAdded),
+//	)
+//
+//	anthProvider := anthropic.NewModel(
+//		"hy4", // or "hy4-flash"
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(gates),
+//		anthropic.WithToolAnchoring(anthropic.ToolAnchoringToolsAdded),
+//	)
+//
+// # Xiaomi MiMo (mimo-v2.6-flash / mimo-v2.6-pro)
+//
+// Runtime traits:
+//   - Top-level tools[] required for reliability: mimo-v2.6-pro is explicitly
+//     aligned to refuse <tools_added> schemas inside tool outputs as
+//     unregistered functions, while mimo-v2.6-flash can lose attention over
+//     <tools_added> tools after extended safety reasoning (>2.5k chars) and fall
+//     back to repeating baseline tools. Serving gateways also reject Responses
+//     additional_tools / tool_search with HTTP 400 and strip Anthropic
+//     tool_addition. Keep model.FeatureInlineTools disabled (false) on both
+//     variants so newly activated tools expand top-level tools[].
+//   - Cache & protocol selection:
+//   - On mimo-v2.6-flash, KV caching activates above ~1,024 prefix tokens
+//     (>92% peak turn hits), and openai.NewChat delivers the lowest latency
+//     (significantly faster than /v1/responses).
+//   - On mimo-v2.6-pro, KV caching activates from 256–384 tokens (~44%–47%
+//     cumulative hit rate, >91%–94% peak turn hits), with anthropic.NewModel
+//     and openai.NewChat offering the best throughput and cache hit rates.
+//
+// Recommended setup for mimo-v2.6-flash — OpenAI Chat Completions (/v1/chat/completions):
+//
+//	gates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	flashProvider := openai.NewChat(
+//		"mimo-v2.6-flash",
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(gates),
+//	)
+//	flashAgent, err := blades.NewAgent(
+//		"assistant",
+//		blades.WithModel(flashProvider),
+//		blades.WithFeatures(gates),
+//		blades.WithPlugins(plugins...),
+//	)
+//
+// Recommended setup for mimo-v2.6-pro — Anthropic Messages (/v1/messages) or OpenAI Chat:
+//
+//	proProvider := anthropic.NewModel(
+//		"mimo-v2.6-pro",
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(gates),
+//	)
+//
+//	// Or via OpenAI Chat Completions (/v1/chat/completions)
+//	proChatProvider := openai.NewChat(
+//		"mimo-v2.6-pro",
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(gates),
 //	)
 package providers
