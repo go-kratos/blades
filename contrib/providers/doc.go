@@ -20,6 +20,15 @@
 // prompt_cache_key, mangles plugin tool names consistently (<plugin>____<tool>),
 // and deduplicates anchored plugin instructions.
 //
+// Quick-reference matrix for verified models:
+//
+//	Model                  | Decoder Mode        | Primary Provider      | InlineTools | Anchoring Mode
+//	-----------------------|---------------------|-----------------------|-------------|------------------
+//	deepseek-v4.1-flash    | Unconstrained       | openai.NewChat        | true        | tools_added
+//	kimi-k3.1-pro / k3.1   | Grammar-constrained | openai.NewResponses   | true        | additional_tools
+//	MiniMax-M4             | Grammar-constrained | openai.NewResponses   | true        | additional_tools
+//	glm-5.4                | Grammar-constrained | openai.NewResponses   | false       | (top-level tools)
+//
 // # DeepSeek (deepseek-v4.1-flash)
 //
 // Runtime traits:
@@ -130,4 +139,83 @@
 //		openai.WithAPIKey(apiKey),
 //		openai.WithChatFeatures(fallbackGates),
 //	)
+//
+// # MiniMax (MiniMax-M4)
+//
+// Runtime traits:
+//   - Grammar-constrained tool-call decoding: like Kimi, MiniMax-M4 restricts
+//     tool_calls emission to protocol-registered tool schemas and refuses
+//     plain-text <tools_added> declarations.
+//   - Native /v1/responses additional_tools support: MiniMax's Responses endpoint
+//     natively parses developer additional_tools items into the active tool
+//     grammar while keeping top-level tools[] unchanged, avoiding Turn-2 prefix
+//     cache misses (whereas tool_search_call and Anthropic tool_addition return
+//     HTTP 400).
+//
+// Recommended primary setup — OpenAI Responses (/v1/responses with additional_tools):
+//
+//	gates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		model.FeatureInlineTools:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	provider := openai.NewResponses(
+//		"MiniMax-M4",
+//		openai.WithResponsesBaseURL(baseURL),
+//		openai.WithResponsesAPIKey(apiKey),
+//		openai.WithResponsesFeatures(gates),
+//		openai.WithResponsesToolAnchoring(openai.ResponsesToolAnchoringAdditionalTools),
+//	)
+//	agent, err := blades.NewAgent(
+//		"assistant",
+//		blades.WithModel(provider),
+//		blades.WithFeatures(gates),
+//		blades.WithPlugins(plugins...),
+//	)
+//
+// Fallback protocols (/v1/chat/completions and /v1/messages):
+//
+// Disable model.FeatureInlineTools (keep default false) so newly unlocked tools
+// expand top-level tools[], and enable model.FeaturePromptCache (plus
+// plugin.FeatureToolNamespace). On /v1/messages, anthropic.NewModel automatically
+// preserves MiniMax-M4's signed thinking blocks across tool turns.
+//
+// # Zhipu GLM (glm-5.4)
+//
+// Runtime traits:
+//   - Grammar-constrained tool-call decoding: glm-5.4 constrains tool_calls
+//     generation strictly to top-level tools[]; plain-text <tools_added> cannot
+//     register new callable tool tokens.
+//   - No inline tool wire extension: serving gateways for glm-5.4 ignore
+//     Responses additional_tools / tool_search items and Anthropic tool_addition
+//     blocks. Keep model.FeatureInlineTools disabled (false) across all
+//     protocols so dynamic tools expand top-level tools[] directly.
+//   - Sticky cache routing: /v1/responses honors prompt_cache_key for steady-state
+//     KV prefix hits once tools[] stabilizes and offers the lowest multi-turn
+//     latency; /v1/chat/completions and /v1/messages (with signed thinking block
+//     replay) are also fully compatible when InlineTools is false.
+//
+// Recommended primary setup — OpenAI Responses (/v1/responses with top-level tools):
+//
+//	gates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	provider := openai.NewResponses(
+//		"glm-5.4",
+//		openai.WithResponsesBaseURL(baseURL),
+//		openai.WithResponsesAPIKey(apiKey),
+//		openai.WithResponsesFeatures(gates),
+//	)
+//	agent, err := blades.NewAgent(
+//		"assistant",
+//		blades.WithModel(provider),
+//		blades.WithFeatures(gates),
+//		blades.WithPlugins(plugins...),
+//	)
+//
+// Alternative setups (/v1/chat/completions and /v1/messages):
+//
+// Use the same gates (PromptCache=true, ToolNamespace=true, InlineTools=false)
+// with openai.NewChat("glm-5.4", ...) or anthropic.NewModel("glm-5.4", ...).
 package providers
