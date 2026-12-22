@@ -25,6 +25,7 @@
 //	Model                  | Decoder Mode        | Primary Provider      | InlineTools | Anchoring Mode
 //	-----------------------|---------------------|-----------------------|-------------|------------------
 //	deepseek-v4.1-flash    | Unconstrained       | openai.NewChat        | true        | tools_added
+//	qwen3.8-flash          | Unconstrained       | openai.NewChat        | true        | tools_added / additional_tools
 //	kimi-k3.1-pro / k3.1   | Grammar-constrained | openai.NewResponses   | true        | additional_tools
 //	MiniMax-M4             | Grammar-constrained | openai.NewResponses   | true        | additional_tools
 //	glm-5.4                | Grammar-constrained | openai.NewResponses   | false       | (top-level tools)
@@ -258,5 +259,58 @@
 //		anthropic.WithBaseURL(anthBaseURL),
 //		anthropic.WithAPIKey(apiKey),
 //		anthropic.WithFeatures(gates),
+//	)
+//
+// # Alibaba Qwen (qwen3.8-flash)
+//
+// Runtime traits:
+//   - Dual inline-tool compatibility: qwen3.8-flash features unconstrained
+//     tool-call decoding (invoking plain-text <tools_added> schemas directly on
+//     Chat, Responses, and Anthropic Messages) AND native DashScope /v1/responses
+//     support for developer additional_tools items (whereas tool_search_call is
+//     ignored and Anthropic tool_addition returns HTTP 400).
+//   - Cache threshold & granularity: DashScope enforces a 1,024-token minimum
+//     prefix threshold for KV caching. Above 1,024 tokens, /v1/chat/completions
+//     and /v1/responses provide automatic 1,024-token-aligned implicit prefix
+//     hits with the lowest latency, while /v1/messages honors explicit
+//     ephemeral_5m cache_control breakpoints at exact token granularity.
+//
+// Recommended primary setup — OpenAI Chat Completions (/v1/chat/completions, lowest latency):
+//
+//	gates := map[string]bool{
+//		model.FeaturePromptCache:    true,
+//		model.FeatureInlineTools:    true,
+//		plugin.FeatureToolNamespace: true,
+//	}
+//	provider := openai.NewChat(
+//		"qwen3.8-flash",
+//		openai.WithBaseURL(baseURL),
+//		openai.WithAPIKey(apiKey),
+//		openai.WithChatFeatures(gates),
+//	)
+//	agent, err := blades.NewAgent(
+//		"assistant",
+//		blades.WithModel(provider),
+//		blades.WithFeatures(gates),
+//		blades.WithPlugins(plugins...),
+//	)
+//
+// Alternative setups (/v1/responses and /v1/messages, both with InlineTools=true):
+//
+//	// OpenAI Responses (/v1/responses — supports default additional_tools and tools_added)
+//	respProvider := openai.NewResponses(
+//		"qwen3.8-flash",
+//		openai.WithResponsesBaseURL(baseURL),
+//		openai.WithResponsesAPIKey(apiKey),
+//		openai.WithResponsesFeatures(gates),
+//	)
+//
+//	// Anthropic Messages (/v1/messages — fine-grained ephemeral_5m cache_control + tools_added)
+//	anthProvider := anthropic.NewModel(
+//		"qwen3.8-flash",
+//		anthropic.WithBaseURL(anthBaseURL),
+//		anthropic.WithAPIKey(apiKey),
+//		anthropic.WithFeatures(gates),
+//		anthropic.WithToolAnchoring(anthropic.ToolAnchoringToolsAdded),
 //	)
 package providers
