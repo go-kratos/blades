@@ -90,6 +90,9 @@ func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*
 			Strict: true,
 		})
 	}
+	if b.agent.featureEnabled(model.FeaturePromptCache) && b.sess.ID() != "" {
+		req.Options = append(req.Options, model.CacheHint{Key: b.sess.ID()})
+	}
 
 	reqForCount := *req
 	reqForCount.Messages = preMsgs

@@ -76,10 +76,11 @@ func WithToolNameMaxLength(maxLen int) Option {
 
 type Plugin struct {
 	plugin.Base
-	cfg     pluginConfig
-	skills  []Skill
-	toolset *Toolset
-	err     error
+	cfg         pluginConfig
+	skills      []Skill
+	toolset     *Toolset
+	instruction string
+	err         error
 }
 
 var (
@@ -127,7 +128,22 @@ func compileSkillsPlugin(skillList []Skill, cfg pluginConfig) *Plugin {
 		return p
 	}
 	p.toolset = toolset
+	if len(toolset.skills) > 0 {
+		p.instruction = buildSkillToolsetInstructionWithTools(
+			toolset.cfg,
+			toolset.skills,
+			p.wireToolName(toolset.cfg.loadToolName),
+			p.wireToolName(toolset.cfg.loadResourceToolName),
+		)
+	}
 	return p
+}
+
+func (p *Plugin) wireToolName(toolName string) string {
+	if !p.cfg.namespaceTools {
+		return toolName
+	}
+	return plugin.MangleToolNameWithMaxLen(p.Name(), toolName, p.cfg.toolNameMaxLen)
 }
 
 func (p *Plugin) ListToolName() string { return p.toolset.cfg.listToolName }
@@ -201,11 +217,10 @@ func mergeSkillsPluginConfig(name string, base, other pluginConfig) (pluginConfi
 }
 
 func (p *Plugin) Prompt() prompt.Builder {
-	instruction := p.toolset.Instruction()
-	if instruction == "" {
+	if p.instruction == "" {
 		return nil
 	}
-	return prompt.Text(instruction)
+	return prompt.Text(p.instruction)
 }
 
 func (p *Plugin) Tools() []tools.Tool { return p.toolset.Tools() }

@@ -119,8 +119,12 @@ type skillEntry struct {
 }
 
 func buildSkillToolsetInstruction(cfg toolsetConfig, skillList []Skill) string {
+	return buildSkillToolsetInstructionWithTools(cfg, skillList, cfg.loadToolName, cfg.loadResourceToolName)
+}
+
+func buildSkillToolsetInstructionWithTools(cfg toolsetConfig, skillList []Skill, loadToolName, loadResourceToolName string) string {
 	catalog := FormatSkillsAsXML(skillList)
-	header := defaultSystemInstruction(cfg.loadToolName, cfg.loadResourceToolName)
+	header := defaultSystemInstruction(loadToolName, loadResourceToolName)
 	if cfg.customInstruction {
 		header = strings.TrimSpace(cfg.systemInstruction)
 	}
@@ -231,20 +235,15 @@ func (t loadSkillTool) Handle(_ context.Context, input json.RawMessage) (*tools.
 	if !found {
 		return nil, newToolError("SKILL_NOT_FOUND", fmt.Sprintf("skill %q not found", request.Name))
 	}
-	result, err := jsonResult(map[string]any{
+	payload := map[string]any{
 		"skill_name":   entry.skill.Name(),
 		"instructions": entry.skill.Instruction(),
 		"frontmatter":  frontmatterMap(entry.frontmatter),
-		"resources": map[string]any{
-			"references": entry.resources.ListReferences(),
-			"assets":     entry.resources.ListAssets(),
-			"scripts":    entry.resources.ListScripts(),
-		},
-	})
-	if err != nil {
-		return nil, err
 	}
-	return result, nil
+	if res := resourcesMap(entry.resources); len(res) > 0 {
+		payload["resources"] = res
+	}
+	return jsonResult(payload)
 }
 
 type loadSkillResourceTool struct {
@@ -325,6 +324,20 @@ func frontmatterMap(frontmatter Frontmatter) map[string]any {
 		result["metadata"] = frontmatter.Metadata
 	}
 	return result
+}
+
+func resourcesMap(resources Resources) map[string]any {
+	out := make(map[string]any)
+	if refs := resources.ListReferences(); len(refs) > 0 {
+		out["references"] = refs
+	}
+	if assets := resources.ListAssets(); len(assets) > 0 {
+		out["assets"] = assets
+	}
+	if scripts := resources.ListScripts(); len(scripts) > 0 {
+		out["scripts"] = scripts
+	}
+	return out
 }
 
 type skillToolError struct {

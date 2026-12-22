@@ -81,6 +81,10 @@ func (a *llmAgent) configurePlugins() error {
 	return nil
 }
 
+func (a *llmAgent) featureEnabled(name string) bool {
+	return a.features != nil && a.features.Enabled(name)
+}
+
 // Name returns the name of the agent.
 func (a *llmAgent) Name() string { return a.name }
 

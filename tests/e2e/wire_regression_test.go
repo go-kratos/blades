@@ -144,7 +144,7 @@ func TestFullStackWireOpenAIChatActivatorAndInlineTools(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	gates, err := model.ParseFeatureGates("InlineTools=true,ToolNamespace=true")
+	gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true,ToolNamespace=true")
 	require.NoError(t, err)
 
 	provider := openai.NewChat(
@@ -185,15 +185,22 @@ func TestFullStackWireOpenAIChatActivatorAndInlineTools(t *testing.T) {
 	sysText := gjson.GetBytes(reqs[0].body, "messages.0.content.0.text").Str
 	assert.Contains(t, sysText, `<plugins description="The plugins you can use below">`)
 	assert.Contains(t, sysText, `<plugin name="activator">`)
+	assert.Contains(t, sysText, `Use activator____activate_plugins`)
 
 	userText := gjson.GetBytes(reqs[0].body, "messages.1.content.0.text").Str
 	assert.Contains(t, userText, `<available_plugins`)
+	assert.Contains(t, userText, `Call activator____activate_plugins`)
 	assert.Contains(t, userText, `identifier="github"`)
+
+	cacheKey0 := gjson.GetBytes(reqs[0].body, "prompt_cache_key").Str
+	assert.NotEmpty(t, cacheKey0)
+	assert.Equal(t, cacheKey0, gjson.GetBytes(reqs[1].body, "prompt_cache_key").Str)
+	assert.Equal(t, "thinking:"+`activator____activate_plugins`, gjson.GetBytes(reqs[1].body, "messages.2.reasoning_content").Str)
 
 	toolMsgContent := gjson.GetBytes(reqs[1].body, "messages.3.content").Str
 	assert.Contains(t, toolMsgContent, "<tools_added>")
 	assert.Contains(t, toolMsgContent, `"name":"github____list_prs"`)
-	assert.Contains(t, toolMsgContent, "Always pass owner/repo in repo.")
+	assert.Equal(t, 1, strings.Count(toolMsgContent, "Always pass owner/repo in repo."))
 }
 
 func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
@@ -226,7 +233,7 @@ func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			gates, err := model.ParseFeatureGates("InlineTools=true,ToolNamespace=true")
+			gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true,ToolNamespace=true")
 			require.NoError(t, err)
 
 			provider := openai.NewResponses(
@@ -253,6 +260,9 @@ func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 			require.Len(t, reqs, 3)
 			assert.Equal(t, gjson.GetBytes(reqs[0].body, "tools").Raw, gjson.GetBytes(reqs[1].body, "tools").Raw)
 			assert.Equal(t, gjson.GetBytes(reqs[0].body, "instructions").Str, gjson.GetBytes(reqs[1].body, "instructions").Str)
+			respCacheKey := gjson.GetBytes(reqs[0].body, "prompt_cache_key").Str
+			assert.NotEmpty(t, respCacheKey)
+			assert.Equal(t, respCacheKey, gjson.GetBytes(reqs[1].body, "prompt_cache_key").Str)
 
 			rawInput1 := gjson.GetBytes(reqs[1].body, "input").Raw
 			switch mode {
@@ -329,6 +339,7 @@ func writeOpenAIChatToolSSE(w http.ResponseWriter, callID, toolName, argsJSON st
 			"index":         0,
 			"finish_reason": "tool_calls",
 			"delta": map[string]any{
+				"reasoning_content": "thinking:" + toolName,
 				"tool_calls": []map[string]any{{
 					"index": 0,
 					"id":    callID,

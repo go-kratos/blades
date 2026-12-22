@@ -354,7 +354,8 @@ func (m *chatModel) toMessageParamsWithAnchors(
 
 func toAssistantMessage(parts []content.Part) openai.ChatCompletionMessageParamUnion {
 	text := textFromParts(parts)
-	toolCalls := make([]openai.ChatCompletionMessageToolCallUnionParam, 0)
+	thinking := thinkingFromParts(parts)
+	var toolCalls []openai.ChatCompletionMessageToolCallUnionParam
 	for _, part := range parts {
 		if toolUse, ok := part.(content.ToolUse); ok {
 			toolCalls = append(toolCalls, openai.ChatCompletionMessageToolCallUnionParam{
@@ -368,12 +369,15 @@ func toAssistantMessage(parts []content.Part) openai.ChatCompletionMessageParamU
 			})
 		}
 	}
-	if len(toolCalls) == 0 {
+	if len(toolCalls) == 0 && thinking == "" {
 		return openai.AssistantMessage(text)
 	}
 	msg := openai.ChatCompletionAssistantMessageParam{ToolCalls: toolCalls}
 	if text != "" {
 		msg.Content = openai.ChatCompletionAssistantMessageParamContentUnion{OfString: openai.String(text)}
+	}
+	if thinking != "" {
+		msg.SetExtraFields(map[string]any{"reasoning_content": thinking})
 	}
 	return openai.ChatCompletionMessageParamUnion{OfAssistant: &msg}
 }
@@ -517,6 +521,9 @@ func choiceToResponse(cc *openai.ChatCompletion, repairer jsonrepair.Repairer) (
 	}
 	for _, choice := range cc.Choices {
 		resp.StopReason = mapOpenAIStopReason(choice.FinishReason)
+		if reasoningContent := reasoningContentFromMessage(choice.Message); reasoningContent != "" {
+			resp.Message.Parts = append(resp.Message.Parts, content.Thinking{Text: reasoningContent})
+		}
 		if choice.Message.Content != "" {
 			resp.Message.Parts = append(resp.Message.Parts, content.Text{Text: choice.Message.Content})
 		}
@@ -647,6 +654,20 @@ func reasoningContentFromDelta(delta openai.ChatCompletionChunkChoiceDelta) stri
 	return ""
 }
 
+func reasoningContentFromMessage(msg openai.ChatCompletionMessage) string {
+	for _, name := range []string{"reasoning_content", "reasoning"} {
+		field, ok := msg.JSON.ExtraFields[name]
+		if !ok || field.Raw() == "" {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal([]byte(field.Raw()), &text); err == nil && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
 func mapOpenAIStopReason(reason string) model.StopReason {
 	switch reason {
 	case "tool_calls", "function_call":
@@ -665,6 +686,16 @@ func textFromParts(parts []content.Part) string {
 	for _, part := range parts {
 		switch v := part.(type) {
 		case content.Text:
+			b.WriteString(v.Text)
+		}
+	}
+	return b.String()
+}
+
+func thinkingFromParts(parts []content.Part) string {
+	var b strings.Builder
+	for _, part := range parts {
+		if v, ok := part.(content.Thinking); ok {
 			b.WriteString(v.Text)
 		}
 	}

@@ -56,6 +56,7 @@ type config struct {
 	systemInstruction  string
 	customInstruction  bool
 	anchorInstructions bool
+	inlineTools        bool
 	namespaceTools     bool
 	toolNameMaxLen     int
 }
@@ -194,8 +195,9 @@ func compileActivator(plugins []plugin.Plugin, cfg config) *Plugin {
 	}
 
 	if len(p.targets) > 0 {
-		p.instruction = resolveSystemInstruction(p.cfg)
-		p.catalogXML = FormatPluginsAsXMLWithTool(catalogPlugins, p.cfg.toolName)
+		wireTool := p.WireToolName()
+		p.instruction = resolveSystemInstruction(p.cfg, wireTool)
+		p.catalogXML = FormatPluginsAsXMLWithTool(catalogPlugins, wireTool)
 	}
 	p.policy = plugin.CollectPolicy(nil, catalogPlugins)
 	p.hook = plugin.ChainHooks(plugin.CollectHooks(nil, catalogPlugins)...)
@@ -271,8 +273,12 @@ func (p *Plugin) registerTargetPlugin(raw plugin.Plugin) (compiledTarget, error)
 func (p *Plugin) compileContext() plugin.CompileContext {
 	return plugin.CompileContext{
 		Features: model.NewFeatures(
-			map[string]bool{plugin.FeatureToolNamespace: p.cfg.namespaceTools},
+			map[string]bool{
+				plugin.FeatureToolNamespace: p.cfg.namespaceTools,
+				model.FeatureInlineTools:    p.cfg.inlineTools,
+			},
 			plugin.ToolNamespaceFeatureSpec,
+			model.InlineToolsFeatureSpec,
 		),
 	}
 }
@@ -345,11 +351,11 @@ func (p *Plugin) prepareTargetTool(t tools.Tool, pluginID string) tools.Tool {
 	return plugin.TagTool(t, pluginID)
 }
 
-func resolveSystemInstruction(cfg config) string {
+func resolveSystemInstruction(cfg config, wireToolName string) string {
 	if cfg.customInstruction {
 		return strings.TrimSpace(cfg.systemInstruction)
 	}
-	return defaultSystemInstruction(cfg.toolName)
+	return defaultSystemInstruction(wireToolName)
 }
 
 func (p *Plugin) ToolName() string { return p.cfg.toolName }
@@ -365,11 +371,13 @@ func (p *Plugin) ToolNameMaxLength() int { return p.cfg.toolNameMaxLen }
 
 func (p *Plugin) Compile(ctx plugin.CompileContext) plugin.Plugin {
 	ns := ctx.Enabled(plugin.FeatureToolNamespace)
-	if p.cfg.namespaceTools == ns {
+	inline := ctx.Enabled(model.FeatureInlineTools)
+	if p.cfg.namespaceTools == ns && p.cfg.inlineTools == inline {
 		return p
 	}
 	nextCfg := p.cfg
 	nextCfg.namespaceTools = ns
+	nextCfg.inlineTools = inline
 	return compileActivator(p.rawPlugins, nextCfg)
 }
 
@@ -441,6 +449,7 @@ func mergeActivatorConfig(name string, base, other config) (config, error) {
 		base.systemInstruction = other.systemInstruction
 	}
 	base.anchorInstructions = base.anchorInstructions || other.anchorInstructions
+	base.inlineTools = base.inlineTools || other.inlineTools
 	if base.toolNameMaxLen != other.toolNameMaxLen {
 		if base.toolNameMaxLen != plugin.DefaultToolNameMaxLength && other.toolNameMaxLen != plugin.DefaultToolNameMaxLength {
 			return config{}, fmt.Errorf("activator: cannot merge plugins %q with conflicting tool name max lengths", name)
@@ -878,13 +887,14 @@ func (s activationState) lookupInactiveOwners(name string) []string {
 }
 
 func (s activationState) inactiveFeedbackError(name string, owners []string) error {
+	wireTool := s.plugin.WireToolName()
 	if len(owners) == 1 {
 		return &tools.ErrResolveFeedback{
 			Message: fmt.Sprintf(
 				"tool %q belongs to inactive plugin %q; call %s with identifier %q first, then invoke %q in the next turn",
 				name,
 				owners[0],
-				s.plugin.ToolName(),
+				wireTool,
 				owners[0],
 				name,
 			),
@@ -895,7 +905,7 @@ func (s activationState) inactiveFeedbackError(name string, owners []string) err
 			"tool %q belongs to inactive plugins (%s); call %s with the desired plugin identifier first, then invoke the tool in the next turn",
 			name,
 			strings.Join(owners, ", "),
-			s.plugin.ToolName(),
+			wireTool,
 		),
 	}
 }
@@ -935,7 +945,7 @@ type activatePluginsRequest struct {
 func (t activatePluginsTool) Handle(ctx context.Context, input json.RawMessage) (*tools.Result, error) {
 	var req activatePluginsRequest
 	if err := json.Unmarshal(input, &req); err != nil {
-		return nil, fmt.Errorf("invalid %s arguments: %w", t.plugin.ToolName(), err)
+		return nil, fmt.Errorf("invalid %s arguments: %w", t.plugin.WireToolName(), err)
 	}
 	if len(req.Identifiers) == 0 {
 		return nil, errors.New("identifiers must contain at least one plugin identifier")
@@ -968,17 +978,21 @@ func (t activatePluginsTool) Handle(ctx context.Context, input json.RawMessage) 
 		if err != nil {
 			return nil, fmt.Errorf("activate plugin %q: %w", target.id, err)
 		}
+		instructions := target.instructions
+		if t.plugin.cfg.anchorInstructions && t.plugin.cfg.inlineTools {
+			instructions = ""
+		}
 		out.Activated = append(out.Activated, activatedPluginInfo{
 			ID:           target.id,
 			Name:         target.displayName,
 			Tools:        discoveredNames,
-			Instructions: target.instructions,
+			Instructions: instructions,
 		})
 	}
 
 	encoded, err := json.Marshal(out)
 	if err != nil {
-		return nil, fmt.Errorf("marshal %s result: %w", t.plugin.ToolName(), err)
+		return nil, fmt.Errorf("marshal %s result: %w", t.plugin.WireToolName(), err)
 	}
 	return tools.TextResult(string(encoded)), nil
 }

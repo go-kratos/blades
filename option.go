@@ -49,9 +49,15 @@ func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 	}
 }
 
+var agentFeatures = []model.FeatureSpec{
+	plugin.ToolNamespaceFeatureSpec,
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
+}
+
 func WithFeatures(gates map[string]bool) AgentOption {
 	return func(a *llmAgent) {
-		a.features = model.NewFeatures(gates, plugin.ToolNamespaceFeatureSpec)
+		a.features = model.NewFeatures(gates, agentFeatures...)
 	}
 }
 

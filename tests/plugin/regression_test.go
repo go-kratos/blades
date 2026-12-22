@@ -452,7 +452,7 @@ func TestActivatorLazyResolverMultiOwnerFeedbackAndNamespaceRepair(t *testing.T)
 	require.True(t, ok)
 	assert.True(t, earlyEnd.IsError)
 	assert.Contains(t, joinTextParts(earlyEnd.Parts), "belongs to inactive plugins (jira, linear)")
-	assert.Contains(t, joinTextParts(earlyEnd.Parts), "call activate_plugins")
+	assert.Contains(t, joinTextParts(earlyEnd.Parts), "call activator____activate_plugins")
 
 	assert.Equal(t, int32(1), logCalls.Load())
 	assert.Equal(t, int32(1), cpuCalls.Load())
@@ -461,6 +461,8 @@ func TestActivatorLazyResolverMultiOwnerFeedbackAndNamespaceRepair(t *testing.T)
 
 	reqs := recorder.Requests()
 	require.Len(t, reqs, 4)
+	assert.Contains(t, reqs[0].System, "Use activator____activate_plugins")
+	assert.Contains(t, joinTextParts(reqs[0].Messages[0].Parts), "Call activator____activate_plugins")
 	assert.Equal(t, []string{"activator____activate_plugins"}, specNames(reqs[0].Tools))
 	assert.Equal(t, []string{
 		"activator____activate_plugins",
