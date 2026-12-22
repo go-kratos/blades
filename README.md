@@ -103,7 +103,7 @@ Some models return a completed assistant message containing only `content.Thinki
 | `event/` | User-facing input and output events for prompts, steering, aborts, streaming, tools, assistant response endings, turn endings, errors, and completion. |
 | `model/` | Provider-facing requests, messages, chunks, responses, usage, options, and the `model.Provider` interface. |
 | `tools/` | Tool specs, execution interface, resolver/filter helpers, and tool context. |
-| `plugin/` | Bundles prompts, tools, policies, hooks and turn planning. `plugin/activator` loads tools on demand. |
+| `plugin/` | Bundles prompts, tools, policies, hooks and turn planning. `plugin/activator` discloses instructions and tools on demand. |
 | `skills/` | Progressive loading of `SKILL.md` instructions, resources and related tools. |
 | `session/` | Append-only model message history and context helpers. |
 | `prompt/` | System prompt builders and ordered sections. |
@@ -164,20 +164,24 @@ _ = writer
 
 ## Plugins
 
-Register a plugin directly with `blades.WithPlugins(files)` to expose its tools immediately. For on-demand discovery, wrap the plugin in an [activator](./docs/design-plugin.md).
+Register a plugin directly with `blades.WithPlugins` to include its instructions and tools from the first turn. For on-demand discovery, wrap plugins in an [activator](./docs/design-plugin.md). Each target needs nonblank instructions, a tool, or a resolver.
 
 ```go
+reports := plugin.New("reports",
+    plugin.WithDescription("Guidance for writing reports."),
+    plugin.WithInstruction("Lead with the main finding and cite the supporting evidence."),
+)
 files := plugin.New("files",
     plugin.WithDescription("Read and update workspace files."),
     plugin.WithTools(readFile, tools.SerializeBy(writeFile, "path")),
 )
 agent, err := blades.NewAgent("assistant",
     blades.WithModel(provider),
-    blades.WithPlugins(activator.NewPlugin([]plugin.Plugin{files})),
+    blades.WithPlugins(activator.NewPlugin([]plugin.Plugin{reports, files})),
 )
 ```
 
-The activator adds a catalog to the first user message in the request. A successful `activate_plugins` call makes the selected tools available on the next turn. The agent rebuilds visibility from the history it can see after compaction. Enforce permissions with `blades.WithPolicy`.
+The activator adds a catalog to the first user message in the request. Activating `reports` returns the instructions in the `activate_plugins` result with `"tools": []`, even with inline tools enabled. Activating `files` makes its tools callable on the next turn. If compaction removes an activation result, the model can activate that plugin again. Enforce permissions with `blades.WithPolicy`.
 
 Feature gates default to off. Use `blades.WithFeatures` for plugin tool namespacing and session cache keys. Configure inline tool declarations and caching separately on the [OpenAI](./contrib/openai/README.md) or [Anthropic](./contrib/anthropic/README.md) provider.
 

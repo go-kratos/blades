@@ -15,7 +15,7 @@ All three gates default to off. The [agent](../../../option.go) and each provide
 | --- | --- | --- |
 | `plugin.FeatureToolNamespace` | Plugin tools share names or need stable qualification | The agent qualifies names such as `github____search` and resolves calls back to the plugin. Providers use the advertised names. |
 | `model.FeaturePromptCache` | The endpoint supports cache hints and requests share a prefix | The agent copies a nonempty session ID into `model.CacheHint.Key`. OpenAI maps a key to `prompt_cache_key`. Anthropic uses ephemeral `cache_control` breakpoints. |
-| `model.FeatureInlineTools` | The endpoint reliably calls tools declared after activation and preserving the original tool list matters | The provider moves valid anchored schemas out of top-level `tools[]`. With the agent gate enabled, `activator.WithAnchorInstructions(true)` omits target instructions from activation results. |
+| `model.FeatureInlineTools` | The endpoint reliably calls tools declared after activation and preserving the original tool list matters | The provider moves valid anchored schemas out of top-level `tools[]`. With the agent gate enabled, `activator.WithAnchorInstructions(true)` omits instructions from the result only for targets that disclose tools. |
 
 Dynamic tools work with inline disclosure off. Leave `WithAnchorInstructions` off if the endpoint may ignore anchors or the provider may fall back to top-level tools. This keeps instructions in the activation result.
 

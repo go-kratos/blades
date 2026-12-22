@@ -18,7 +18,8 @@
 // The agent and provider evaluate gates independently. The examples pass the
 // same map to both. On the agent, PromptCache adds a session ID as CacheHint.Key,
 // ToolNamespace qualifies plugin tool names, and InlineTools lets an activator
-// using WithAnchorInstructions(true) omit instructions from activation results.
+// using WithAnchorInstructions(true) omit instructions from activation results
+// for targets that disclose tools. Prompt-only targets keep their instructions.
 // On the provider, PromptCache enables cache mapping and InlineTools selects the
 // default inline format. An explicit anchoring mode overrides the provider gate.
 // Leave WithAnchorInstructions off when the endpoint may ignore inline anchors.

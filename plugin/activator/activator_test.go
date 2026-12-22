@@ -35,7 +35,13 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("")}).Validate(), "target plugin name must not be empty")
 	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("gh", plugin.WithTools(dummyTool{name: "gh_1"}))}, activator.WithName("  ")).Validate(), "plugin name must not be empty")
 	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("gh", plugin.WithTools(dummyTool{name: "gh_1"}))}, activator.WithToolName("")).Validate(), "tool name must not be empty")
-	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("empty")}).Validate(), "must declare at least one tool")
+	for _, target := range []plugin.Plugin{
+		plugin.New("empty"),
+		plugin.New("description", plugin.WithDescription("Catalog text only")),
+		plugin.New("blank", plugin.WithInstruction(" \n\t ")),
+	} {
+		assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{target}).Validate(), "must provide instructions, a tool, or a resolver")
+	}
 	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{
 		plugin.New("Foo", plugin.WithTools(dummyTool{name: "foo_1"})),
 		plugin.New("foo", plugin.WithTools(dummyTool{name: "foo_2"})),
@@ -74,6 +80,39 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	assert.Contains(t, userText, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</plugin>`)
 	assert.NotContains(t, userText, "&#39;")
 	assert.NotContains(t, userText, "&#34;")
+}
+
+func TestActivatorPromptOnlyReplay(t *testing.T) {
+	t.Parallel()
+
+	p := activator.New([]plugin.Plugin{
+		plugin.New("reports", plugin.WithPrompt(prompt.Text("Lead with the finding."))),
+	})
+	require.NoError(t, p.Validate())
+	args := json.RawMessage(`{"identifiers":["reports"],"reason":"Write a report"}`)
+	activate := func(messages []*model.Message) *tools.Result {
+		t.Helper()
+		plan, err := p.PlanTurn(t.Context(), plugin.TurnContext{Tools: p.Tools(), Messages: messages})
+		require.NoError(t, err)
+		require.Len(t, plan.Tools, 1)
+		require.Equal(t, activator.DefaultToolName, plan.Tools[0].Spec().Name)
+		assert.Empty(t, plan.Anchors.Anchors)
+		res, err := plan.Tools[0].Handle(t.Context(), args)
+		require.NoError(t, err)
+		return res
+	}
+
+	first := activate(nil)
+	const expected = `{"activated":[{"id":"reports","name":"reports","tools":[],"instructions":"Lead with the finding."}]}`
+	assert.JSONEq(t, expected, first.Parts[0].(content.Text).Text)
+	history := []*model.Message{
+		{Role: model.RoleTool, Parts: []content.Part{
+			content.ToolResult{ID: "act", Name: activator.DefaultToolName, Parts: first.Parts},
+		}},
+	}
+	assert.JSONEq(t, `{"activated":[],"already_active":["reports"]}`, activate(history).Parts[0].(content.Text).Text)
+	// Compaction removed the activation result.
+	assert.JSONEq(t, expected, activate(nil).Parts[0].(content.Text).Text)
 }
 
 func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {

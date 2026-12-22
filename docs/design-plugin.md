@@ -211,11 +211,11 @@ func SerializeBy(t Tool, arg string) Tool
 新增 `github.com/go-kratos/blades/plugin/activator`，将重型插件、MCP 连接器或独立工具按需披露，直接复用 `plugin.Plugin` 而不引入平行的包装结构体：
 
 - `activator.NewPlugin(plugins []plugin.Plugin, opts ...Option)` 和 `activator.New` 接收插件列表。可用 `activator.PluginFromTool(t)` 或 `activator.PluginsFromTools(ts...)` 将工具转成插件。
-- 目标插件可提供静态工具或 Resolver。激活器在激活时列举 Resolver 工具，之后每次规划都刷新已激活的 Resolver。目标插件的 Hook 从 Run 启动时就参与组合。
+- 目标插件至少要提供非空白指令、静态工具或 Resolver 中的一项。仅提供目录描述的插件无法激活。纯指令插件可用 `plugin.WithInstruction` 或 `plugin.WithPrompt` 定义，激活结果包含指令和 `"tools": []`，不新增工具或锚点。激活器在激活时列举 Resolver 工具，之后每次规划都刷新已激活的 Resolver。目标插件的 Hook 从 Run 启动时就参与组合。
 - **固定前缀友好设计**：
   - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义激活器插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_plugins"`），可在同一 Agent 上并存多个独立激活器实例。
   - `Prompt()` 仅向 `<plugins>` 系统块注入静态的激活指引，`ContextInjector()` 通过 `plugin.FirstUserText` 将 `<available_plugins>` XML 目录注入首条用户消息副本，运行期绝不改写 `Request.System`。
-  - 始终暴露激活引导工具（参数 `identifiers []string`、`reason string`），支持按精确插件 `Name()`、忽略大小写的 `Name()` / 唯一 `DisplayName()` 或唯一的静态工具名解析目标插件。默认将目标指令放在激活结果中。`activator.WithAnchorInstructions(true)` 将指令加入锚点，同时开启 Agent 的 `InlineTools` 会省略结果中的指令。若 Provider 可能忽略锚点或回退到顶层工具，应保留默认设置。
+  - 始终暴露激活引导工具（参数 `identifiers []string`、`reason string`），支持按精确插件 `Name()`、忽略大小写的 `Name()` / 唯一 `DisplayName()` 或唯一的静态工具名解析目标插件。默认将目标指令放在激活结果中。`activator.WithAnchorInstructions(true)` 将指令加入锚点，同时开启 Agent 的 `InlineTools` 时，只有本次激活提供了工具的插件才会在结果中省略指令。若 Provider 可能忽略锚点或回退到顶层工具，应保留默认设置。
 - **基于消息历史的状态推导与内联锚定**：
   - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_plugins` `ToolResult`：未激活插件的工具从 `Request.Tools` 中隐藏；已激活插件的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。按插件 ID 恢复时使用当前工具列表。若结果缺少调用 ID，静态工具和 Resolver 工具仍可见，但不生成锚点。若结果被压缩移除，则需重新激活。
   - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用能确定所属插件的静态工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_plugins` 激活对应插件。

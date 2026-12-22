@@ -81,8 +81,9 @@ func WithSystemInstruction(instruction string) Option {
 }
 
 // WithAnchorInstructions includes target instructions in tool anchors.
-// With the agent's InlineTools gate enabled, the activation result then omits
-// the instructions. Leave this off if the provider may ignore the anchors.
+// When InlineTools is also enabled, the result omits instructions only for
+// targets that disclose tools. Prompt-only targets keep their instructions.
+// Leave this off if the provider may ignore the anchors.
 func WithAnchorInstructions(enabled bool) Option {
 	return func(c *config) {
 		c.anchorInstructions = enabled
@@ -245,9 +246,12 @@ func (p *Plugin) registerTargetPlugin(raw plugin.Plugin) (compiledTarget, error)
 	}
 
 	rawTools := plugin.CollectTools([]plugin.Plugin{unwrapped})
-	cleanTools, toolNames, err := p.registerTargetTools(id, rawTools, rawResolver != nil)
+	cleanTools, toolNames, err := p.registerTargetTools(id, rawTools)
 	if err != nil {
 		return compiledTarget{}, err
+	}
+	if instructions == "" && len(cleanTools) == 0 && rawResolver == nil {
+		return compiledTarget{}, fmt.Errorf("activator: plugin %q must provide instructions, a tool, or a resolver", id)
 	}
 
 	displayName := plugin.DisplayName(unwrapped)
@@ -309,7 +313,7 @@ func duplicateTargetPluginError(id, existingID string) error {
 	return fmt.Errorf("activator: duplicate plugin %q (conflicts with %q)", id, existingID)
 }
 
-func (p *Plugin) registerTargetTools(id string, rawTools []tools.Tool, hasResolver bool) ([]tools.Tool, []string, error) {
+func (p *Plugin) registerTargetTools(id string, rawTools []tools.Tool) ([]tools.Tool, []string, error) {
 	var (
 		cleanTools  []tools.Tool
 		toolNames   []string
@@ -340,9 +344,6 @@ func (p *Plugin) registerTargetTools(id string, rawTools []tools.Tool, hasResolv
 		if origName != specName && !slices.Contains(p.targetsByTool[origName], id) {
 			p.targetsByTool[origName] = append(p.targetsByTool[origName], id)
 		}
-	}
-	if len(cleanTools) == 0 && !hasResolver {
-		return nil, nil, fmt.Errorf("activator: plugin %q must declare at least one tool", id)
 	}
 	return cleanTools, toolNames, nil
 }
@@ -922,7 +923,7 @@ type activatePluginsTool struct {
 func (t activatePluginsTool) Spec() tools.ToolSpec {
 	return tools.ToolSpec{
 		Name:        t.plugin.ToolName(),
-		Description: "Activate one or more plugins from <available_plugins> so their tools become callable in subsequent turns.",
+		Description: "Activate one or more plugins from <available_plugins> to load instructions, tools, or both for the next turn.",
 		InputSchema: &jsonschema.Schema{
 			Type:     "object",
 			Required: []string{"identifiers", "reason"},
@@ -982,8 +983,11 @@ func (t activatePluginsTool) Handle(ctx context.Context, input json.RawMessage) 
 		if err != nil {
 			return nil, fmt.Errorf("activate plugin %q: %w", target.id, err)
 		}
+		if len(discoveredNames) == 0 {
+			discoveredNames = []string{}
+		}
 		instructions := target.instructions
-		if t.plugin.cfg.anchorInstructions && t.plugin.cfg.inlineTools {
+		if len(discoveredNames) > 0 && t.plugin.cfg.anchorInstructions && t.plugin.cfg.inlineTools {
 			instructions = ""
 		}
 		out.Activated = append(out.Activated, activatedPluginInfo{

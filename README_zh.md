@@ -103,7 +103,7 @@ type Agent interface {
 | `event/` | 面向用户和应用层的输入输出事件，覆盖 prompt、steer、abort、streaming、tool、assistant response end、turn end、error 和 done。 |
 | `model/` | 面向 Provider 的 request、message、chunk、response、usage、option 和 `model.Provider` 接口。 |
 | `tools/` | 工具 spec、执行接口、resolver/filter 辅助能力和 tool context。 |
-| `plugin/` | 组合提示词、工具、策略、Hook 和每轮工具规划。通过 `plugin/activator` 按需激活工具。 |
+| `plugin/` | 组合提示词、工具、策略、Hook 和每轮工具规划。通过 `plugin/activator` 按需提供指令和工具。 |
 | `skills/` | 按需加载 `SKILL.md` 指令、资源及相关工具。 |
 | `session/` | append-only 模型消息历史和 context helper。 |
 | `prompt/` | system prompt builder 和有序 section。 |
@@ -163,20 +163,24 @@ _ = writer
 
 ## 插件
 
-用 `blades.WithPlugins(files)` 直接注册插件即可向模型提供工具。也可以通过[激活器](./docs/design-plugin.md)按需提供工具。
+用 `blades.WithPlugins` 直接注册插件，模型从第一轮起就能使用插件的指令和工具。也可以通过[激活器](./docs/design-plugin.md)按需提供插件。每个目标插件至少要提供非空白指令、工具或 Resolver 中的一项。
 
 ```go
+reports := plugin.New("reports",
+    plugin.WithDescription("Guidance for writing reports."),
+    plugin.WithInstruction("Lead with the main finding and cite the supporting evidence."),
+)
 files := plugin.New("files",
     plugin.WithDescription("Read and update workspace files."),
     plugin.WithTools(readFile, tools.SerializeBy(writeFile, "path")),
 )
 agent, err := blades.NewAgent("assistant",
     blades.WithModel(provider),
-    blades.WithPlugins(activator.NewPlugin([]plugin.Plugin{files})),
+    blades.WithPlugins(activator.NewPlugin([]plugin.Plugin{reports, files})),
 )
 ```
 
-激活器将插件目录注入请求中首条用户消息的副本。模型成功调用 `activate_plugins` 后，从下一轮开始可以使用所选工具。Agent 根据压缩后仍可见的历史重建工具集合。调用权限由 `blades.WithPolicy` 控制。
+激活器将插件目录注入请求中首条用户消息的副本。激活 `reports` 后，`activate_plugins` 的结果会包含指令和 `"tools": []`，即使启用了内联工具也一样。激活 `files` 后，模型可从下一轮开始调用其工具。如果上下文压缩移除了激活结果，模型可以重新激活对应插件。调用权限由 `blades.WithPolicy` 控制。
 
 特性开关默认关闭。通过 `blades.WithFeatures` 配置插件工具命名空间和会话缓存键。内联工具声明和缓存映射需在 [OpenAI](./contrib/openai/README.md) 或 [Anthropic](./contrib/anthropic/README.md) Provider 上单独设置。
 

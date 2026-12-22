@@ -13,7 +13,7 @@ description: Use when choosing between a Blades Go plugin, a standalone tool, or
 | One agent-wide lifecycle callback or permission rule | `blades.WithHooks` or `blades.WithPolicy` |
 | Reusable instructions and reference files | `blades.WithSkills` |
 | Tools that belong together with instructions, hooks, policy, or per-run state | A named plugin registered with `blades.WithPlugins` |
-| A large or rarely used tool set worth an extra model turn | Wrap the plugin in `activator.NewPlugin`. Add a resolver to defer discovery. |
+| Specialized instructions or tools worth an extra model turn | Wrap the plugin in `activator.NewPlugin`. Add a resolver to defer tool discovery. |
 
 ## Write and register a plugin
 
@@ -51,9 +51,11 @@ func newAssistant(provider model.Provider, calculate tools.Tool, onDemand bool) 
 - For mutable run state, implement [plugin.Runner](../../../plugin/plugin.go) on a type with `Name() string` or an embedded `plugin.Base`. Have `NewRun` return a fresh plugin for each run.
 - For custom tool filtering, use `plugin.WithTurnPlannerFunc`. Preserve the incoming tools and resolver unless deliberately changing them. Register plugins that require their own turn planner or context injector directly. The activator runs its own planning and catalog injection.
 
-## Load tools on demand
+## Load instructions and tools on demand
 
-Give each target a unique ID ignoring case, plus at least one tool or resolver. Keep tool names distinct across targets by default. If names overlap, enable `plugin.FeatureToolNamespace` with `blades.WithFeatures` and use the tool names advertised in the request. The plugin ID stays the same.
+Give each target a unique ID ignoring case, plus nonblank instructions, a tool, or a resolver. For a prompt-only plugin, use `plugin.WithInstruction` or `plugin.WithPrompt`. Its instructions appear in the activation result with `"tools": []`, even with inline tools enabled. A description alone only supplies catalog text.
+
+Keep tool names distinct across targets by default. If names overlap, enable `plugin.FeatureToolNamespace` with `blades.WithFeatures` and use the tool names advertised in the request. The plugin ID stays the same.
 
 1. The first user message includes an `<available_plugins>` catalog. The model sees `activate_plugins` and any always-available tools.
 2. The model calls `activate_plugins` with arguments such as `{"identifiers":["math"],"reason":"Evaluate 6 * 7"}`. The successful result lists the discovered tools and, by default, the target instructions.

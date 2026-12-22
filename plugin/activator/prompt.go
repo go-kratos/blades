@@ -9,12 +9,12 @@ import (
 	"github.com/go-kratos/blades/plugin"
 )
 
-const DefaultSystemInstruction = `Not all plugins are loaded by default. Use activate_plugins to enable relevant plugins from the available_plugins catalog before calling their tools.
+const DefaultSystemInstruction = `Use activate_plugins to enable relevant plugins from the available_plugins catalog. Plugins can provide instructions, tools, or both.
 
 Follow these rules:
-1. Plan ahead: identify all plugins needed for the current request and activate them together in a single activate_plugins call with a concise reason.
-2. Only activate plugins relevant to the user's request.
-3. Once activated, the plugin's tools become callable in the next turn; do not re-activate already active plugins.`
+1. Choose only the plugins needed for the user's request. Skip plugins that are already active.
+2. Activate them together in a single activate_plugins call with a concise reason.
+3. Follow the instructions you receive. Newly activated tools become callable on the next turn.`
 
 func defaultSystemInstruction(toolName string) string {
 	return strings.ReplaceAll(DefaultSystemInstruction, DefaultToolName, toolName)

@@ -110,6 +110,53 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	require.Len(t, byMsg2, 1)
 }
 
+func TestAgentActivatorPromptOnlyWithInlineTools(t *testing.T) {
+	t.Parallel()
+
+	const (
+		activate = "activator____activate_plugins"
+		style    = "Lead with the finding."
+		search   = "Cite the original source."
+	)
+	act := activator.NewPlugin([]plugin.Plugin{
+		plugin.New("reports", plugin.WithDescription("Report writing"), plugin.WithInstruction(style)),
+		plugin.New("web", plugin.WithInstruction(search), plugin.WithTools(&countedSkillTool{name: "lookup"})),
+	}, activator.WithAnchorInstructions(true))
+	provider := dummyprovider.New(
+		dummyprovider.ToolUseResponse("act", activate, json.RawMessage(`{"identifiers":["reports","web"],"reason":"Research a report"}`)),
+		dummyprovider.TextResponse("Done."),
+	)
+	capture := &skillRequestCapture{}
+	agent, err := blades.NewAgent("assistant",
+		blades.WithModel(provider),
+		blades.WithPlugins(act),
+		blades.WithFeatures(map[string]bool{model.FeatureInlineTools: true, plugin.FeatureToolNamespace: true}),
+		blades.WithHooks(capture),
+	)
+	require.NoError(t, err)
+	_, err = collectAllAgentOutputs(t.Context(), agent, promptInputs("Write a report"))
+	require.NoError(t, err)
+
+	reqs := capture.Requests()
+	require.Len(t, reqs, 2)
+	assert.Equal(t, []string{activate}, toolNames(reqs[0].Tools))
+	catalog := textFromParts(reqs[0].Messages[0].Parts)
+	assert.Contains(t, catalog, "Report writing")
+	assert.NotContains(t, catalog, style)
+	assert.NotContains(t, reqs[0].System, style)
+	assert.Equal(t, reqs[0].System, reqs[1].System)
+
+	next := reqs[1]
+	assert.Equal(t, []string{activate, "web____lookup"}, toolNames(next.Tools))
+	last := len(next.Messages) - 1
+	result := toolResultText(next.Messages[last].Parts)
+	assert.Contains(t, result, style)
+	assert.NotContains(t, result, search)
+	_, anchors, _ := model.ResolveToolAnchors(next)
+	require.Len(t, anchors[last], 1)
+	assert.Equal(t, search, anchors[last][0].Instructions)
+}
+
 func TestAgentActivatorRejectsSameWaveCallAndWrapsWholePlugin(t *testing.T) {
 	t.Parallel()
 

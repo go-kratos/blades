@@ -121,6 +121,270 @@ func buildTestActivatorWithGitHub(ghCounter *atomic.Int32) *activator.Plugin {
 	return activator.NewPlugin([]plugin.Plugin{ghPlugin}, activator.WithAnchorInstructions(true))
 }
 
+func buildTestActivatorWithPromptOnlyAndGitHub(ghCounter *atomic.Int32) *activator.Plugin {
+	stylePlugin := plugin.New(
+		"style-guide",
+		plugin.WithDisplayName("Style Guide"),
+		plugin.WithDescription("Formatting rules for status summaries"),
+		plugin.WithInstruction("Prefix summary with [STYLE-771]."),
+	)
+	ghTool := e2eFuncTool{
+		name: "list_prs",
+		desc: "List pull requests in a repository",
+		schema: &jsonschema.Schema{
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"repo": {Type: "string", Description: "owner/repo"},
+			},
+		},
+		fn: func(_ context.Context, input json.RawMessage) (*tools.Result, error) {
+			if ghCounter != nil {
+				ghCounter.Add(1)
+			}
+			repo := gjson.GetBytes(input, "repo").Str
+			return tools.TextResult(fmt.Sprintf("PR #269 open in %s", repo)), nil
+		},
+	}
+	ghPlugin := plugin.New(
+		"github",
+		plugin.WithDisplayName("GitHub"),
+		plugin.WithDescription("GitHub PR and issue operations"),
+		plugin.WithInstruction("Always pass owner/repo in repo."),
+		plugin.WithTools(ghTool),
+	)
+	return activator.NewPlugin([]plugin.Plugin{stylePlugin, ghPlugin}, activator.WithAnchorInstructions(true))
+}
+
+func TestFullStackWirePromptOnlyPluginActivatorAcrossProtocols(t *testing.T) {
+	t.Parallel()
+
+	const (
+		styleInstruction = "Prefix summary with [STYLE-771]."
+		ghInstruction    = "Always pass owner/repo in repo."
+	)
+	gates, err := model.ParseFeatureGates("PromptCache=true,InlineTools=true,ToolNamespace=true")
+	require.NoError(t, err)
+
+	t.Run("openai_chat_pure_and_mixed", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("pure_prompt_only", func(t *testing.T) {
+			t.Parallel()
+			var (
+				turn atomic.Int32
+				rec  wireRecorder
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if turn.Add(1) == 1 {
+					writeOpenAIChatToolSSE(w, "call_act_style", "activator____activate_plugins", `{"identifiers":["style-guide"],"reason":"format summary"}`)
+					return
+				}
+				writeOpenAIChatTextSSE(w, "[STYLE-771] Summary ready.")
+			}))
+			defer srv.Close()
+
+			provider := openai.NewChat("gpt-test", openai.WithBaseURL(srv.URL), openai.WithAPIKey("test-key"), openai.WithChatFeatures(gates))
+			agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithFeatures(gates), blades.WithPlugins(buildTestActivatorWithPromptOnlyAndGitHub(nil)))
+			require.NoError(t, err)
+
+			reply, err := runSinglePrompt(context.Background(), agent, "Write summary")
+			require.NoError(t, err)
+			assert.Equal(t, "[STYLE-771] Summary ready.", reply)
+
+			reqs := rec.list()
+			require.Len(t, reqs, 2)
+			assert.Equal(t, gjson.GetBytes(reqs[0].body, "tools").Raw, gjson.GetBytes(reqs[1].body, "tools").Raw)
+			assert.Equal(t, gjson.GetBytes(reqs[0].body, "messages.0").Raw, gjson.GetBytes(reqs[1].body, "messages.0").Raw)
+			assert.Equal(t, gjson.GetBytes(reqs[0].body, "messages.1").Raw, gjson.GetBytes(reqs[1].body, "messages.1").Raw)
+
+			toolMsg := gjson.GetBytes(reqs[1].body, "messages.3.content").Str
+			assert.NotContains(t, toolMsg, "<tools_added>")
+			assert.Contains(t, toolMsg, `"tools":[]`)
+			assert.Equal(t, 1, strings.Count(toolMsg, styleInstruction))
+		})
+
+		t.Run("mixed_prompt_and_tool", func(t *testing.T) {
+			t.Parallel()
+			var (
+				turn      atomic.Int32
+				ghInvoked atomic.Int32
+				rec       wireRecorder
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				switch turn.Add(1) {
+				case 1:
+					writeOpenAIChatToolSSE(w, "call_act_mix", "activator____activate_plugins", `{"identifiers":["style-guide","github"],"reason":"format PR summary"}`)
+				case 2:
+					writeOpenAIChatToolSSE(w, "call_gh_mix", "github____list_prs", `{"repo":"go-kratos/blades"}`)
+				default:
+					writeOpenAIChatTextSSE(w, "[STYLE-771] PR #269 is open.")
+				}
+			}))
+			defer srv.Close()
+
+			provider := openai.NewChat("gpt-test", openai.WithBaseURL(srv.URL), openai.WithAPIKey("test-key"), openai.WithChatFeatures(gates))
+			agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithFeatures(gates), blades.WithPlugins(buildTestActivatorWithPromptOnlyAndGitHub(&ghInvoked)))
+			require.NoError(t, err)
+
+			reply, err := runSinglePrompt(context.Background(), agent, "Summarize open PRs")
+			require.NoError(t, err)
+			assert.Equal(t, "[STYLE-771] PR #269 is open.", reply)
+			assert.Equal(t, int32(1), ghInvoked.Load())
+
+			reqs := rec.list()
+			require.Len(t, reqs, 3)
+			toolMsg := gjson.GetBytes(reqs[1].body, "messages.3.content").Str
+			assert.Contains(t, toolMsg, "<tools_added>")
+			assert.Contains(t, toolMsg, `"name":"github____list_prs"`)
+			assert.Equal(t, 1, strings.Count(toolMsg, styleInstruction))
+			assert.Equal(t, 1, strings.Count(toolMsg, ghInstruction))
+		})
+	})
+
+	t.Run("openai_responses_pure_prompt_only", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []openai.ResponsesToolAnchoringMode{
+			openai.ResponsesToolAnchoringAdditionalTools,
+			openai.ResponsesToolAnchoringToolsAdded,
+		} {
+			t.Run(string(mode), func(t *testing.T) {
+				t.Parallel()
+				var (
+					turn atomic.Int32
+					rec  wireRecorder
+				)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					rec.record(r)
+					w.Header().Set("Content-Type", "text/event-stream")
+					if turn.Add(1) == 1 {
+						writeOpenAIResponsesToolSSE(w, "call_act_resp", "activator____activate_plugins", `{"identifiers":["style-guide"],"reason":"format summary"}`)
+						return
+					}
+					writeOpenAIResponsesTextSSE(w, "[STYLE-771] Responses summary.")
+				}))
+				defer srv.Close()
+
+				provider := openai.NewResponses(
+					"gpt-5-test",
+					openai.WithResponsesBaseURL(srv.URL),
+					openai.WithResponsesAPIKey("test-key"),
+					openai.WithResponsesFeatures(gates),
+					openai.WithResponsesToolAnchoring(mode),
+				)
+				agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithFeatures(gates), blades.WithPlugins(buildTestActivatorWithPromptOnlyAndGitHub(nil)))
+				require.NoError(t, err)
+
+				reply, err := runSinglePrompt(context.Background(), agent, "Write summary")
+				require.NoError(t, err)
+				assert.Equal(t, "[STYLE-771] Responses summary.", reply)
+
+				reqs := rec.list()
+				require.Len(t, reqs, 2)
+				assert.Equal(t, gjson.GetBytes(reqs[0].body, "tools").Raw, gjson.GetBytes(reqs[1].body, "tools").Raw)
+				assert.Equal(t, gjson.GetBytes(reqs[0].body, "instructions").Str, gjson.GetBytes(reqs[1].body, "instructions").Str)
+				rawInput := gjson.GetBytes(reqs[1].body, "input").Raw
+				assert.NotContains(t, rawInput, `"additional_tools"`)
+				assert.NotContains(t, rawInput, "<tools_added>")
+				assert.Contains(t, rawInput, styleInstruction)
+			})
+		}
+	})
+
+	t.Run("anthropic_pure_and_mixed", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("pure_prompt_only_no_beta_header", func(t *testing.T) {
+			t.Parallel()
+			var (
+				turn atomic.Int32
+				rec  wireRecorder
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if turn.Add(1) == 1 {
+					writeAnthropicToolSSE(w, "toolu_act_pure", "activator____activate_plugins", `{"identifiers":["style-guide"],"reason":"format summary"}`)
+					return
+				}
+				writeAnthropicTextSSE(w, "[STYLE-771] Claude summary.")
+			}))
+			defer srv.Close()
+
+			provider := anthropic.NewModel(
+				"claude-sonnet-4-5",
+				anthropic.WithBaseURL(srv.URL),
+				anthropic.WithAPIKey("test-key"),
+				anthropic.WithFeatures(gates),
+				anthropic.WithToolAnchoring(anthropic.ToolAnchoringToolAddition),
+			)
+			agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithFeatures(gates), blades.WithPlugins(buildTestActivatorWithPromptOnlyAndGitHub(nil)))
+			require.NoError(t, err)
+
+			reply, err := runSinglePrompt(context.Background(), agent, "Write summary")
+			require.NoError(t, err)
+			assert.Equal(t, "[STYLE-771] Claude summary.", reply)
+
+			reqs := rec.list()
+			require.Len(t, reqs, 2)
+			assert.Equal(t, gjson.GetBytes(reqs[0].body, "tools").Raw, gjson.GetBytes(reqs[1].body, "tools").Raw)
+			assert.NotContains(t, strings.Join(reqs[1].header.Values("Anthropic-Beta"), ","), "inline-tools-2026-09-15")
+			assert.NotContains(t, string(reqs[1].body), `"tool_addition"`)
+			toolResultTxt := gjson.GetBytes(reqs[1].body, "messages.2.content.0.content.0.text").Str
+			assert.Contains(t, toolResultTxt, `"tools":[]`)
+			assert.Equal(t, 1, strings.Count(toolResultTxt, styleInstruction))
+		})
+
+		t.Run("mixed_prompt_and_tool_addition", func(t *testing.T) {
+			t.Parallel()
+			var (
+				turn      atomic.Int32
+				ghInvoked atomic.Int32
+				rec       wireRecorder
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec.record(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				switch turn.Add(1) {
+				case 1:
+					writeAnthropicToolSSE(w, "toolu_act_mix", "activator____activate_plugins", `{"identifiers":["style-guide","github"],"reason":"format PR summary"}`)
+				case 2:
+					writeAnthropicToolSSE(w, "toolu_gh_mix", "github____list_prs", `{"repo":"go-kratos/blades"}`)
+				default:
+					writeAnthropicTextSSE(w, "[STYLE-771] Anthropic PR #269 is open.")
+				}
+			}))
+			defer srv.Close()
+
+			provider := anthropic.NewModel(
+				"claude-sonnet-4-5",
+				anthropic.WithBaseURL(srv.URL),
+				anthropic.WithAPIKey("test-key"),
+				anthropic.WithFeatures(gates),
+				anthropic.WithToolAnchoring(anthropic.ToolAnchoringToolAddition),
+			)
+			agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithFeatures(gates), blades.WithPlugins(buildTestActivatorWithPromptOnlyAndGitHub(&ghInvoked)))
+			require.NoError(t, err)
+
+			reply, err := runSinglePrompt(context.Background(), agent, "Summarize open PRs")
+			require.NoError(t, err)
+			assert.Equal(t, "[STYLE-771] Anthropic PR #269 is open.", reply)
+			assert.Equal(t, int32(1), ghInvoked.Load())
+
+			reqs := rec.list()
+			require.Len(t, reqs, 3)
+			bodyStr := string(reqs[1].body)
+			assert.Contains(t, strings.Join(reqs[1].header.Values("Anthropic-Beta"), ","), "inline-tools-2026-09-15")
+			assert.Contains(t, bodyStr, `"tool_addition"`)
+			assert.Equal(t, 1, strings.Count(bodyStr, styleInstruction))
+			assert.Equal(t, 1, strings.Count(bodyStr, ghInstruction))
+		})
+	})
+}
+
 func TestFullStackWireOpenAIChatActivatorAndInlineTools(t *testing.T) {
 	t.Parallel()
 

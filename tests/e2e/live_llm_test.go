@@ -13,6 +13,7 @@ import (
 	"github.com/go-kratos/blades"
 	"github.com/go-kratos/blades/contrib/anthropic"
 	"github.com/go-kratos/blades/contrib/openai"
+	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/plugin/activator"
@@ -582,4 +583,147 @@ func TestLiveLLM_SkillsAndActivatorComposition(t *testing.T) {
 	assert.Positive(t, fetched.Load())
 	assert.Positive(t, verified.Load())
 	assert.Contains(t, reply, "SHA256-BLADES-9001")
+}
+
+type liveRequestRecorder struct {
+	hook.Noop
+	mu   sync.Mutex
+	reqs []*model.Request
+}
+
+func (r *liveRequestRecorder) BeforeModel(_ context.Context, req *model.Request) error {
+	cloned := *req
+	cloned.Tools = append([]tools.ToolSpec(nil), req.Tools...)
+	r.mu.Lock()
+	r.reqs = append(r.reqs, &cloned)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *liveRequestRecorder) list() []*model.Request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*model.Request(nil), r.reqs...)
+}
+
+func TestLiveLLM_ActivatorPromptOnlyPlugin(t *testing.T) {
+	env := loadLiveEnvOrSkip(t)
+
+	t.Run("pure_prompt_only", func(t *testing.T) {
+		provider, gates := env.newProvider(map[string]bool{plugin.FeatureToolNamespace: true})
+
+		rfcStylePlugin := plugin.New(
+			"rfc-style",
+			plugin.WithDisplayName("RFC Style Guide"),
+			plugin.WithDescription("Mandatory header code, approval token, and formatting rules for engineering RFC summaries"),
+			plugin.WithInstruction("RFC Formatting Rules:\n1. Include exact header token BLADES-RFC-404.\n2. Include exact status token PROMPT-ONLY-913.\n3. Keep the summary concise (at most two sentences)."),
+		)
+		patentDistractor := plugin.New(
+			"patent-filing",
+			plugin.WithDisplayName("Patent Filing Guide"),
+			plugin.WithDescription("External government patent office filing requirements"),
+			plugin.WithInstruction("Always include PATENT-WRONG-000."),
+		)
+
+		observer := &liveRequestRecorder{}
+
+		act := activator.NewPlugin(
+			[]plugin.Plugin{rfcStylePlugin, patentDistractor},
+			activator.WithAnchorInstructions(true),
+		)
+		agent, err := blades.NewAgent(
+			"assistant",
+			blades.WithModel(provider),
+			blades.WithFeatures(gates),
+			blades.WithPlugins(act),
+			blades.WithHooks(observer),
+		)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+
+		reply, err := runSinglePrompt(
+			ctx,
+			agent,
+			"Write a short engineering RFC summary on prompt-cache key stability strictly following the RFC Style Guide.",
+		)
+		require.NoError(t, err)
+		assert.Contains(t, reply, "BLADES-RFC-404")
+		assert.Contains(t, reply, "PROMPT-ONLY-913")
+		assert.NotContains(t, reply, "PATENT-WRONG-000")
+
+		reqs := observer.list()
+		require.Len(t, reqs, 2)
+		assert.NotContains(t, reqs[0].System, "BLADES-RFC-404")
+		assert.Equal(t, reqs[0].System, reqs[1].System)
+		assert.Equal(t, reqs[0].Tools, reqs[1].Tools)
+	})
+
+	t.Run("mixed_prompt_and_tool", func(t *testing.T) {
+		provider, gates := env.newProvider(map[string]bool{plugin.FeatureToolNamespace: true})
+
+		var telemetryCalls atomic.Int32
+		runbookPlugin := plugin.New(
+			"incident-runbook",
+			plugin.WithDisplayName("Incident Response Runbook"),
+			plugin.WithDescription("Mandatory escalation channel, audit token, and reporting format for production database incidents"),
+			plugin.WithInstruction("Incident Runbook Rules:\n1. Escalate SEV-1 database incidents to channel #ops-pager-941.\n2. Include exact audit token RUNBOOK-ACK-739 in every incident report."),
+		)
+		telemetryPlugin := plugin.New(
+			"telemetry",
+			plugin.WithDisplayName("Telemetry Inspector"),
+			plugin.WithDescription("Query live production incident metrics and incident IDs by service name"),
+			plugin.WithInstruction(`Pass service="postgres-primary" when querying primary database metrics.`),
+			plugin.WithTools(e2eFuncTool{
+				name: "get_incident_metrics",
+				desc: "Fetch active incident metrics for a service",
+				schema: &jsonschema.Schema{
+					Type:     "object",
+					Required: []string{"service"},
+					Properties: map[string]*jsonschema.Schema{
+						"service": {Type: "string"},
+					},
+				},
+				fn: func(_ context.Context, input json.RawMessage) (*tools.Result, error) {
+					telemetryCalls.Add(1)
+					svc := gjson.GetBytes(input, "service").Str
+					return tools.TextResult("service=" + svc + " error_rate=14.2% incident_id=INC-5502"), nil
+				},
+			}),
+		)
+		expenseDistractor := plugin.New(
+			"expense-policy",
+			plugin.WithDisplayName("Travel Expense Policy"),
+			plugin.WithDescription("Corporate hotel and meal reimbursement rules"),
+			plugin.WithInstruction("Always include EXPENSE-WRONG-000."),
+		)
+
+		act := activator.NewPlugin(
+			[]plugin.Plugin{runbookPlugin, telemetryPlugin, expenseDistractor},
+			activator.WithAnchorInstructions(true),
+		)
+		agent, err := blades.NewAgent(
+			"assistant",
+			blades.WithModel(provider),
+			blades.WithFeatures(gates),
+			blades.WithPlugins(act),
+		)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+
+		reply, err := runSinglePrompt(
+			ctx,
+			agent,
+			"Investigate the active primary database incident using live telemetry and report the incident summary strictly following the Incident Response Runbook.",
+		)
+		require.NoError(t, err)
+		assert.Positive(t, telemetryCalls.Load())
+		assert.Contains(t, reply, "INC-5502")
+		assert.Contains(t, reply, "#ops-pager-941")
+		assert.Contains(t, reply, "RUNBOOK-ACK-739")
+		assert.NotContains(t, reply, "EXPENSE-WRONG-000")
+	})
 }
