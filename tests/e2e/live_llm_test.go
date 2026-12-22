@@ -34,34 +34,51 @@ type liveEnvConfig struct {
 	anchoring    string
 }
 
+func liveAPIKey(providerType string) string {
+	if key := strings.TrimSpace(os.Getenv("BLADES_E2E_API_KEY")); key != "" {
+		return key
+	}
+	// Ambient SDK keys alone must never trigger a paid request during make test.
+	switch providerType {
+	case "anthropic":
+		return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	case "openai-chat", "openai-responses":
+		return strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+	}
+	return ""
+}
+
+func TestLiveAPIKeyRequiresExplicitOptIn(t *testing.T) {
+	t.Setenv("BLADES_E2E_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "anthropic-test-key")
+	t.Setenv("OPENAI_API_KEY", "")
+	assert.Empty(t, liveAPIKey(""))
+	assert.Empty(t, liveAPIKey("openai-chat"))
+	assert.Equal(t, "anthropic-test-key", liveAPIKey("anthropic"))
+	t.Setenv("OPENAI_API_KEY", "openai-test-key")
+	assert.Empty(t, liveAPIKey(""))
+	assert.Equal(t, "openai-test-key", liveAPIKey("openai-responses"))
+	t.Setenv("BLADES_E2E_API_KEY", "explicit-test-key")
+	assert.Equal(t, "explicit-test-key", liveAPIKey(""))
+	assert.Equal(t, "explicit-test-key", liveAPIKey("anthropic"))
+}
+
 func loadLiveEnvOrSkip(t *testing.T) liveEnvConfig {
 	t.Helper()
 
-	apiKey := strings.TrimSpace(os.Getenv("BLADES_E2E_API_KEY"))
 	providerType := strings.ToLower(strings.TrimSpace(os.Getenv("BLADES_E2E_PROVIDER")))
 	baseURL := strings.TrimSpace(os.Getenv("BLADES_E2E_BASE_URL"))
 	modelName := strings.TrimSpace(os.Getenv("BLADES_E2E_MODEL"))
-
-	if apiKey == "" && providerType == "anthropic" {
-		apiKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
-	}
-	if apiKey == "" && providerType != "anthropic" {
-		apiKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
-	}
-	if apiKey == "" {
-		if antKey := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")); antKey != "" {
-			apiKey = antKey
-			if providerType == "" {
-				providerType = "anthropic"
-			}
-		}
-	}
-	if apiKey == "" {
-		t.Skip("skipping live LLM E2E: set BLADES_E2E_API_KEY (and optional BLADES_E2E_PROVIDER, BLADES_E2E_BASE_URL, BLADES_E2E_MODEL)")
-	}
-
-	if providerType == "" {
+	apiKey := liveAPIKey(providerType)
+	switch providerType {
+	case "":
 		providerType = "openai-chat"
+	case "openai-chat", "openai-responses", "anthropic":
+	default:
+		t.Fatalf("unknown BLADES_E2E_PROVIDER %q", providerType)
+	}
+	if apiKey == "" {
+		t.Skip("skipping live LLM E2E: set BLADES_E2E_API_KEY or BLADES_E2E_PROVIDER and its matching SDK key")
 	}
 	if baseURL == "" && providerType == "anthropic" {
 		baseURL = strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL"))
