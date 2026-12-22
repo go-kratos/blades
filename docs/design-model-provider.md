@@ -103,7 +103,7 @@ type Request struct {
     Model    string     // model identifier, may differ from Provider.Name()
     System   string     // top-level system instruction; empty means none
     Messages []*Message // conversation history (user / assistant / tool)
-    Tools    []ToolSpec // tool schemas exposed to the model
+    Tools    []tools.ToolSpec // tool schemas exposed to the model
     Options  []Option   // provider hints; adapters apply what they understand
 }
 ```
@@ -189,7 +189,8 @@ adapter 构造采用 **Functional Options（`WithXxx`）** 风格表达默认值
 
 ```go
 // adapter 级默认值：通过 provider 构造 options 设置
-m := openai.NewModel("gpt-4o",
+m := openai.NewChat("gpt-4o",
+    openai.WithChatFeatures(map[string]bool{model.FeaturePromptCache: true}),
     openai.WithParallelToolCalls(false),
 )
 
@@ -197,7 +198,7 @@ m := openai.NewModel("gpt-4o",
 req := &model.Request{
     System: "you are a helpful assistant",
     Options: []model.Option{
-        model.CacheHint{Scope: model.CacheScopeSystem, TTL: 5 * time.Minute},
+        model.CacheHint{Key: "session-42"},
         model.ParallelToolCalls{Enabled: true}, // 覆盖 adapter 默认 false
     },
 }
@@ -218,16 +219,25 @@ req := &model.Request{
 
 - `Request` 不含 stream 开关；是否流式由调用方法决定。
 - `Request` 不含 stream/temperature/max_tokens 等顶层字段；采样参数走 `Options` 中的 `Sampling`，保持顶层稳定。
-- `Request.Tools` 始终是当前回合完整可调用工具全集真源。启用内联工具锚定特性门控的 adapter 调用纯结构化的 `model.ResolveToolAnchors(req)` 将 `Request.Tools` 拆分为稳定的顶层 `baseline` 与按消息下标锚定的增量工具批次；若配对的 `ToolUse`/`ToolResult` 因压缩被裁剪或基线为空，则按单锚点或全量自动回退到顶层 `tools[]`。
+- `Request.Tools` 包含本轮向模型披露的工具。启用内联声明后，`model.ResolveToolAnchors(req)` 按调用 ID 匹配历史中的 `ToolUse` 和 `ToolResult`，将工具划分为顶层基线和增量批次。同一工具只看首次声明的锚点。若该锚点缺失，工具保留在顶层，其他有效锚点仍可使用。若基线将为空，则全部工具放在顶层。
 
 ### 4.2 Provider Feature Gates
 
-所有缓存与内联工具线路行为统一通过 `github.com/go-kratos/feature` 的**实例级 `*feature.Registry`** 显式开启（默认全部关闭），**严禁在 SDK 内嗅探 provider 名称、模型名或 `BaseURL`**：
+Agent 和 Provider 分别通过 `model.NewFeatures` 创建实例级 `model.Features`，标准开关默认关闭，未注册的开关会被忽略。可以用 `model.ParseFeatureGates("PromptCache=true,InlineTools=true")` 解析配置，将同一份 map 分别传给 `blades.WithFeatures` 和 Provider 的 `With*Features`。
 
-- `model.FeaturePromptCache`（`"PromptCache"`）：开启 provider 侧提示词缓存映射（如 Anthropic `cache_control` 断点、OpenAI `prompt_cache_key`）。
-- `model.FeatureInlineTools`（`"InlineTools"`）：开启消息流内联增量工具声明（Responses 默认使用 `additional_tools`，亦可通过 `openai.WithResponsesToolAnchoring` 选择 `additional_tools` 或 `tool_search` 两种模式；Chat 使用 `<tools_added>`；Anthropic 使用 `inline-tools-2026-09-15` `tool_addition`）。
+| 开关 | Agent | Provider |
+| --- | --- | --- |
+| `model.FeaturePromptCache` | 将非空 Session ID 写入 `model.CacheHint.Key` | OpenAI 设置 `prompt_cache_key`，Anthropic 设置 `cache_control` |
+| `model.FeatureInlineTools` | 启用 `activator.WithAnchorInstructions(true)` 时，激活结果省略已放到锚点的指令 | 按下表的默认格式声明增量工具 |
+| `plugin.FeatureToolNamespace` | 为插件工具名加前缀并修复可唯一匹配的调用 | 忽略 |
 
-各 `contrib` provider 仅通过 `With*Features(map[string]bool)` 接收布尔门控配置，并在构造时初始化非空的 `model.Features` 接口（`model.NewFeatures(gates, specs...)`，默认返回全关的 `model.DisabledFeatures()`；未在该实例注册的门控名会被安全忽略）。若配置来源于 `"PromptCache=true,InlineTools=true"` 形式的字符串，由调用方先通过 `model.ParseFeatureGates(expr)` 解析为 `map[string]bool`。
+| Provider | `InlineTools=true` 时的默认格式 | 显式模式 |
+| --- | --- | --- |
+| OpenAI Chat | `tools_added` | 仅通过 `openai.WithChatFeatures` 设置开关 |
+| OpenAI Responses | `additional_tools` | `openai.WithResponsesToolAnchoring` 支持 `additional_tools`、`tool_search`、`tools_added`、`off` |
+| Anthropic Messages | `tool_addition` | `anthropic.WithToolAnchoring` 支持 `tool_addition`、`tools_added`、`off` |
+
+显式指定支持的模式会覆盖 Provider 的 `InlineTools` 开关，`off` 强制发送完整顶层工具列表。`tools_added` 将工具定义附在对应工具结果的文本中。各模式的请求格式见 [OpenAI](../contrib/openai/README.md) 和 [Anthropic](../contrib/anthropic/README.md) 文档。接入示例见 [contrib/providers](../contrib/providers/doc.go)。
 
 ## 5. Response 与 Chunk
 
@@ -424,11 +434,13 @@ Options 处理：
 
 | Option | OpenAI 映射 |
 |--------|------------|
-| `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop` |
-| `ResponseFormat` | `response_format`（`json_schema` / `json_object`） |
-| `ReasoningEffort` | `reasoning_effort`（仅 o-series 模型） |
+| `Sampling` | `temperature` / `top_p` / `max_completion_tokens` / `stop` |
+| `ResponseFormat` | Schema 非空时设置 `response_format.json_schema` |
+| `ReasoningEffort` | `Level` 非空时写入 `reasoning_effort` |
 | `CacheHint` | 默认忽略；开启 `FeaturePromptCache` 且 `CacheHint.Key != ""` 时映射为 `prompt_cache_key` |
-| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时保留 `baseline` 为顶层 `tools[]`，并在锚定 `role=tool` 消息追加 `<tools_added>`（Responses API 支持通过 `WithResponsesToolAnchoring` 配置 `additional_tools` 或合成客户端 `tool_search_call` / `tool_search_output` 两种模式） |
+| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时保留 `baseline` 为顶层 `tools[]`，并在锚定 `role=tool` 消息追加 `<tools_added>` |
+
+Chat 将响应和流式增量中的 `reasoning_content` 或 `reasoning` 转为 `content.Thinking`，回放 assistant 消息时写入 `reasoning_content`。
 
 text 增量：`delta.content` → `content.Text{Text: chunk}`。tool_call 增量：按 `tool_calls[].index` / `id` 累加 `arguments`。
 
@@ -450,12 +462,11 @@ Options 处理：
 
 | Option | Anthropic 映射 |
 |--------|---------------|
-| `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop_sequences` |
-| `CacheHint{Scope:System}` | 在 `system[0]` 上加 `cache_control: {type:"ephemeral"}` |
-| `CacheHint{Scope:Tools}` | 开启 `FeaturePromptCache`（或 `CacheControl`）时在 `tools[last]` 上加 `cache_control: {type:"ephemeral"}`（支持 `TTL` 映射 `5m`/`1h`） |
-| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时附带 `anthropic-beta: inline-tools-2026-09-15` header，将 `baseline` 放入顶层 `tools[]`，在锚定 `tool_result` 用户消息后插入 `role="system"` 的 `tool_addition` 消息（若后继消息非 `assistant` 且非末尾则安全回退全量 `tools[]`；位于末尾且开启缓存时自动将尾部 `cache_control` 移至 `tool_addition` 末块） |
-| `ReasoningEffort` | `thinking: {type:"enabled", budget_tokens: ...}` |
-| `ResponseFormat` | 当前无原生支持，adapter 可选退化为 prompt 注入或忽略 |
+| `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop_sequences`。`max_tokens` 默认 4096，可由正数 `WithMaxOutputTokens` 设置，请求中的正数 `Sampling.MaxTokens` 优先 |
+| `CacheHint` | 开启 `FeaturePromptCache` 或 `Config.CacheControl` 时，分别在最后一个 system、工具、消息内容块添加缓存断点。可按 `CacheScopeSystem`、`CacheScopeTool`、`CacheScopeMessage` 指定 TTL，映射为 `5m` 或 `1h` |
+| `ToolAnchors` | `tool_addition` 模式在锚定结果后插入系统消息并追加 `anthropic-beta: inline-tools-2026-09-15`。若锚点后紧接非 assistant 消息，整个请求回退到顶层工具。若新增消息位于末尾，缓存尾断点移到最后一个新增块。`tools_added` 模式直接追加到 `tool_result` 文本 |
+| `ReasoningEffort` | 当前适配器忽略该选项，可通过 `Config.Thinking` 配置 |
+| `ResponseFormat` | 当前适配器忽略该选项 |
 
 `content_block_delta` 中的 `text_delta` → `content.Text{Text: delta}`；`input_json_delta` 按 block index 累加到对应 `content.ToolUse.Input`。
 

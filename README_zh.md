@@ -23,6 +23,8 @@ Blades 适合把 LLM Agent 当作普通 Go 组件嵌入应用：输入输出显�
 
 ## 安装
 
+Blades 需要 Go 1.26 或更高版本。
+
 ```sh
 go get github.com/go-kratos/blades
 go get github.com/go-kratos/blades/contrib/openai
@@ -101,6 +103,8 @@ type Agent interface {
 | `event/` | 面向用户和应用层的输入输出事件，覆盖 prompt、steer、abort、streaming、tool、assistant response end、turn end、error 和 done。 |
 | `model/` | 面向 Provider 的 request、message、chunk、response、usage、option 和 `model.Provider` 接口。 |
 | `tools/` | 工具 spec、执行接口、resolver/filter 辅助能力和 tool context。 |
+| `plugin/` | 组合提示词、工具、策略、Hook 和每轮工具规划。通过 `plugin/activator` 按需激活工具。 |
+| `skills/` | 按需加载 `SKILL.md` 指令、资源及相关工具。 |
 | `session/` | append-only 模型消息历史和 context helper。 |
 | `prompt/` | system prompt builder 和有序 section。 |
 | `compact/` | 上下文压缩策略和模型驱动的 summary。 |
@@ -130,7 +134,7 @@ provider := openai.NewChat("gpt-5",
 )
 ```
 
-工具并发由模型输出驱动。如果 Provider 在同一个 assistant message 中返回多个 `content.ToolUse`，Agent loop 会并发执行这一批 tool wave。若希望模型每轮最多返回一个工具调用，可在 Provider 上配置，例如 `openai.WithParallelToolCalls(false)` 或 `anthropic.WithParallelToolCalls(false)`。
+Agent 默认并发执行同一条 assistant 消息中的工具调用。在同一批次、同一作用域内，使用 `tools.Ordered(t)` 可让标记为有序的调用按模型输出顺序执行，使用 `tools.SerializeBy(t, "path")` 可让同一路径的调用串行执行。若希望模型每轮最多返回一个工具调用，可设置 `openai.WithParallelToolCalls(false)` 或 `anthropic.WithParallelToolCalls(false)`。
 
 每个 turn 精确对应一次 primary `Provider.Stream` 调用及其可选 tool wave。每个完整响应都强制输出携带标准化 call-local usage 的 `event.AssistantMessageEnd`。`AssistantMessageEnd.Usage` 与 `TurnEnd.Usage` 直接使用 `model.Usage`，包括 provider 特有的 `Raw`。有工具时顺序固定为全部 `ToolEnd` → `AssistantMessageEnd` → `TurnEnd`；无工具时为 `AssistantMessageEnd` → `TurnEnd`。
 
@@ -157,6 +161,25 @@ writer, _ := blades.NewAgent(
 _ = writer
 ```
 
+## 插件
+
+用 `blades.WithPlugins(files)` 直接注册插件即可向模型提供工具。也可以通过[激活器](./docs/design-plugin.md)按需提供工具。
+
+```go
+files := plugin.New("files",
+    plugin.WithDescription("Read and update workspace files."),
+    plugin.WithTools(readFile, tools.SerializeBy(writeFile, "path")),
+)
+agent, err := blades.NewAgent("assistant",
+    blades.WithModel(provider),
+    blades.WithPlugins(activator.NewPlugin([]plugin.Plugin{files})),
+)
+```
+
+激活器将插件目录注入请求中首条用户消息的副本。模型成功调用 `activate_plugins` 后，从下一轮开始可以使用所选工具。Agent 根据压缩后仍可见的历史重建工具集合。调用权限由 `blades.WithPolicy` 控制。
+
+特性开关默认关闭。通过 `blades.WithFeatures` 配置插件工具命名空间和会话缓存键。内联工具声明和缓存映射需在 [OpenAI](./contrib/openai/README.md) 或 [Anthropic](./contrib/anthropic/README.md) Provider 上单独设置。
+
 ## Skills
 
 Skills 用来把特定任务才需要的规则从常驻系统提示词中拆出去。Agent 启动时只看到精简目录，真正需要时再通过 `load_skill` 和 `load_skill_resource` 加载完整规则与资源。
@@ -173,7 +196,7 @@ agent, err := blades.NewAgent(
 )
 ```
 
-每个 Skill 遵循 `SKILL.md` 目录格式，并可包含 `references/`、`assets/` 和 `scripts/`。内置工具可以读取脚本文件，但不会执行脚本。Skill 工具仍是普通 Blades 工具，因此权限边界继续由 `WithPolicy` 控制；frontmatter 中的 `allowed-tools` 仅作为元数据暴露，不会绕过 Policy。
+每个 Skill 遵循 `SKILL.md` 目录格式，并可包含 `references/`、`assets/` 和 `scripts/`。内置工具可以读取脚本文件，但不会执行脚本。`blades.WithSkills(skillList...)` 注册默认 Skills 插件。匹配 `allowed-tools` 的业务工具在对应 Skill 成功加载后的下一轮才可见，调用权限仍由 `WithPolicy` 控制。
 
 ## 流式输出
 

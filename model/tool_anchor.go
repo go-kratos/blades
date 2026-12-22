@@ -25,7 +25,7 @@ type ToolAnchor struct {
 }
 
 // ToolAnchors is a sealed model.Option hint for inline tool declarations.
-// Providers without an inline-tool feature gate enabled silently ignore it.
+// Providers ignore it unless inline tools or an explicit anchoring mode is enabled.
 type ToolAnchors struct {
 	Anchors []ToolAnchor
 	Notice  string

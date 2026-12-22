@@ -151,7 +151,7 @@ key 抽取通常基于 `session.FromContext` / `blades.FromContext` 等 ctx help
 
 ## 并发与幂等契约
 
-- `Policy.Check` 必须并发安全：只要模型在同一 assistant message 中返回多个 tool use，默认 `llmAgent` 的 Tool Wave 就会并发执行；不应依赖 Policy 的串行副作用。
+- `Policy.Check` 必须并发安全。同一批次内不同车道可以并发执行策略检查。`tools.Ordered` 和 `tools.SerializeBy` 只约束本批次内同一车道的调用。
 - 实现应避免长阻塞，遵守 `ctx` 取消；超时返回 error，由 Loop 兜底为 Deny。
 - `Modify` 应当是语义改写而不是带副作用的动作（不要在 `Check` 内写库、修改 session）。审计/计数等副作用可以做，但要保证幂等或允许重复（Chain 可能重复评估上游修改后的请求）。
 - 有状态 Policy（Budget/RateLimit）记账应在 `Allow` 路径下进行；`Deny/Ask/error` 不应消耗配额。

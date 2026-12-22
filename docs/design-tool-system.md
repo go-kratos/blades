@@ -156,7 +156,7 @@ type DynamicResolver interface {
 }
 ```
 
-`List` 返回 `Agent.Run` 启动时的可见工具集合；若 `Resolver` 同时实现 `DynamicResolver`，`contextBuilder` 与 `agentLoop` 会在每个模型 turn 调用 `ListTurn(ctx)` 刷新当轮可见工具集（静态 `Resolver` 保持只在 `Run()` 启动时解析一次）。
+`Agent.Run` 启动时先调用 `List`。若只配置静态 Resolver，各轮复用初始列表。若组合的 Resolver 中有 `DynamicResolver`，每轮请求构建时会刷新整个组合，对动态成员调用 `ListTurn(ctx)`，对静态成员调用 `List(ctx)`。激活器托管的 Resolver 则按[插件激活流程](design-plugin.md)延迟列举。
 
 `Resolve` 按名称解析单个工具。当模型提前调用尚未激活的延迟工具时，`Resolve` 可返回 `&tools.ErrResolveFeedback{Message: "..."}`（通过 `tools.IsResolveFeedback(err)` 识别）：默认执行器会将其透传为 `IsError: true` 的工具结果消息（替代通用的 `"tool not found: <name>"`），以便模型按指引先调用激活工具。其它解析失败仍回退为通用 `"tool not found"`。静态工具通常直接通过根包 `WithTools` 注入；MCP、registry 等动态来源可以提供自己的 `Resolver` / `DynamicResolver` 并通过 `WithToolsResolver` 接入。
 
@@ -216,9 +216,9 @@ func (e *ErrHandoff) Error() string { return "tools: handoff to " + e.Agent }
 
 默认 tool wave 负责：
 
-- 通过 Agent 持有的静态 `tools.Tool` 列表和可选 `tools.Resolver` 查找工具。
-- 执行 policy 检查；工具暴露集合的裁剪由应用在 `WithTools` / `WithToolsResolver` 前完成，或通过 resolver 包装实现。
-- 在调用 `Tool.Handle` 之前，通过 `tools.NewContext(ctx, tc)` 注入当前 `ToolContext`（携带本次 tool call 的 `ID` 与 `Spec`，其中 `Spec().Name` 与同源 `event.ToolStart`/`event.ToolEnd.Name` 字段对齐）。
+- 使用本轮 `plugin.TurnPlan` 中的工具列表和 Resolver 查找工具。`BeforeModel` 对 `Request.Tools` 的改写不会改变执行计划。
+- 在各车道内执行 Policy 检查。`SerializeBy` 使用 `BeforeTool` 改写后的参数，后续 `policy.Modify` 不会触发重新分组。
+- 在调用 `Tool.Handle` 之前，通过 `tools.NewContext(ctx, tc)` 注入当前 `ToolContext`（携带本次 tool call 的 `ID` 与 `Spec`，`Spec().Name` 是解析后的工具名，`ToolStart` 和 `ToolEnd` 保留模型调用时的名称）。
 - 调用 `Tool.Handle`。
 - 识别 sentinel error（`ErrLoopExit` / `ErrHandoff`），记录到本 turn 的 `TurnEnd.Action`，并在需要时为模型 tool-message 合成默认成功 payload。
 - 在 `Hook.AfterTool` 有机会改写 `Result.Parts` 后，将结果转换为 `event.ToolEnd`，并把同一份 parts 包装成 `content.ToolResult` 写回 provider 上下文；provider 原生多模态编码留给后续迭代。

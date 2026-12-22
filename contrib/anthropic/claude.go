@@ -21,6 +21,7 @@ const (
 	defaultMaxOutputTokens int64 = 4096
 )
 
+// ToolAnchoringMode selects how Claude Messages requests declare newly visible tools.
 type ToolAnchoringMode string
 
 const (
@@ -79,6 +80,8 @@ func WithAPIKey(apiKey string) ModelOption {
 	}
 }
 
+// WithMaxOutputTokens sets the default max_tokens value. Nonpositive values
+// use 4096. A positive model.Sampling.MaxTokens overrides this setting.
 func WithMaxOutputTokens(tokens int64) ModelOption {
 	return func(c *Config) {
 		c.MaxOutputTokens = tokens
@@ -123,6 +126,9 @@ func WithFeatures(gates map[string]bool) ModelOption {
 	}
 }
 
+// WithToolAnchoring overrides the InlineTools gate. ToolAnchoringToolAddition
+// inserts beta system messages, ToolAnchoringToolsAdded appends tool_result
+// text, and ToolAnchoringOff keeps every tool at the top level.
 func WithToolAnchoring(mode ToolAnchoringMode) ModelOption {
 	return func(c *Config) {
 		c.ToolAnchoring = mode

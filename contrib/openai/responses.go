@@ -35,6 +35,7 @@ const (
 	// ResponsesToolAnchoringToolSearch declares anchored tools via synthetic client
 	// tool_search_call / tool_search_output items (with defer_loading: true).
 	ResponsesToolAnchoringToolSearch ResponsesToolAnchoringMode = "tool_search"
+	// ResponsesToolAnchoringToolsAdded appends schemas to function_call_output text.
 	ResponsesToolAnchoringToolsAdded ResponsesToolAnchoringMode = "tools_added"
 )
 
@@ -148,9 +149,10 @@ func WithResponsesFeatures(gates map[string]bool) ResponsesOption {
 	}
 }
 
-// WithResponsesToolAnchoring configures the inline tool anchoring wire mode for Responses API requests:
+// WithResponsesToolAnchoring overrides the InlineTools gate for Responses API requests.
 //   - ResponsesToolAnchoringAdditionalTools: developer notice + additional_tools input items
 //   - ResponsesToolAnchoringToolSearch: synthetic client tool_search_call + tool_search_output items (defer_loading: true)
+//   - ResponsesToolAnchoringToolsAdded: <tools_added> text in function_call_output
 //   - ResponsesToolAnchoringOff: disables inline tool anchoring (sends full Request.Tools at top level)
 func WithResponsesToolAnchoring(mode ResponsesToolAnchoringMode) ResponsesOption {
 	return func(c *ResponsesConfig) {

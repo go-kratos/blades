@@ -15,17 +15,20 @@
 //     tool_search_output; Anthropic inline-tools-2026-09-15 tool_addition), or
 //     only forwards standard tool-result text.
 //
-// Always pass the same feature-gate map to both the model provider constructor
-// and blades.WithFeatures so the Agent emits a sticky per-session
-// prompt_cache_key, mangles plugin tool names consistently (<plugin>____<tool>),
-// and deduplicates anchored plugin instructions.
+// The agent and provider evaluate gates independently. The examples pass the
+// same map to both. On the agent, PromptCache adds a session ID as CacheHint.Key,
+// ToolNamespace qualifies plugin tool names, and InlineTools lets an activator
+// using WithAnchorInstructions(true) omit instructions from activation results.
+// On the provider, PromptCache enables cache mapping and InlineTools selects the
+// default inline format. An explicit anchoring mode overrides the provider gate.
+// Leave WithAnchorInstructions off when the endpoint may ignore inline anchors.
 //
 // Quick-reference matrix for verified models:
 //
 //	Model                  | Decoder Mode        | Primary Provider      | InlineTools | Anchoring Mode
 //	-----------------------|---------------------|-----------------------|-------------|------------------------------
 //	deepseek-v4.1-flash    | Unconstrained       | openai.NewChat        | true        | tools_added
-//	qwen3.8-flash          | Unconstrained       | openai.NewChat        | true        | tools_added / additional_tools
+//	qwen3.8-flash          | Unconstrained       | openai.NewChat        | true        | tools_added
 //	step-5-preview         | Unconstrained       | openai.NewChat        | true        | tools_added
 //	hy4                    | Unconstrained       | openai.NewChat        | true        | tools_added
 //	hy4-flash              | Unconstrained       | openai.NewChat        | true        | tools_added

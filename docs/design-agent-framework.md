@@ -221,9 +221,8 @@ Event 和 Message 不合并。原因：
 blades/
 ├── agent.go                    Agent 接口 + NewAgent + llmAgent 字段与方法
 ├── agent_loop.go               默认 LLM Agent 私有 loop：agentLoop/input queue/interaction/turn/tool wave/Session commit
-├── context_window.go           ContextWindow + BudgetError + ctx helper
-├── context_builder.go          默认 Agent 私有 request-view 装配：session + compact + prompt + tools + budget stats
-├── option.go                   AgentOption + WithModel/WithTools/WithPolicy/WithHooks/WithCompact/WithContextBudget/WithTokenCounter/WithPrompt/WithDescription/WithToolsResolver
+├── context_builder.go          默认 Agent 私有 request-view 装配：session + prompt + plugin + tools + compact
+├── option.go                   AgentOption + WithModel/WithTools/WithPolicy/WithHooks/WithCompact/WithContextWindow/WithTokenCounter/WithPlugins/WithFeatures/WithSkills/WithPrompt/WithDescription/WithToolsResolver
 ├── tool.go                     NewAgentTool(Agent) tools.Tool —— 把 Agent 暴露为工具的根包适配器
 ├── runner.go                   `Runner` / `Result` + `NewRunner` / `RunnerOption`
 ├── errors.go
@@ -247,6 +246,9 @@ blades/
 │
 ├── model/
 │   ├── message.go              Message{Role, Parts, Metadata}, MessageMetadata{Provider, API, Model}, type Role string（RoleUser/RoleAssistant/RoleTool）
+│   ├── context.go              ContextWindow 与压缩阈值
+│   ├── feature.go              Features 与实例级特性开关
+│   ├── tool_anchor.go          ToolAnchors 与 ResolveToolAnchors
 │   ├── option.go               Option sealed interface + 内置 CacheHint/ReasoningEffort/ResponseFormat/Sampling/ParallelToolCalls；MergeOptions(defaults, request)
 │   ├── provider.go             Provider 接口（Name + Generate + Stream iter.Seq2）；EmbeddingProvider 平级独立接口
 │   ├── token.go                TokenCounter + TokenCount + ApproxTokenCounter request-level 计数能力
@@ -258,10 +260,15 @@ blades/
 ├── tools/
 │   ├── tool.go                 Tool 接口（Spec() ToolSpec + Handle(ctx, json.RawMessage) (*Result, error)）；Result{Parts []content.Part}
 │   ├── spec.go                 ToolSpec{Name, Description, InputSchema, OutputSchema}（唯一定义点，model/ 依赖此类型）
-│   ├── resolver.go             Resolver（List + Resolve）
+│   ├── resolver.go             Resolver（List + Resolve）与 DynamicResolver（ListTurn）
+│   ├── schedule.go             Schedule / Ordered / SerializeBy
 │   ├── filter.go               ToolFilter + AllowOnly/Disallow/And/Or
 │   ├── context.go              ToolContext（ID + Spec）+ NewContext / FromContext
-│   └── errors.go               ErrLoopExit / ErrHandoff sentinel errors
+│   └── errors.go               ErrLoopExit / ErrHandoff / ErrResolveFeedback
+│
+├── plugin/                     插件生命周期、组合、上下文注入、命名空间与工具规划
+│   └── activator/              按需激活插件工具
+├── skills/                     SKILL.md 渐进式加载插件
 │
 ├── prompt/
 │   ├── prompt.go               Builder 接口 + Section 函数类型 + New(sections...) Builder
@@ -276,16 +283,14 @@ blades/
 │   └── errors.go
 │
 ├── session/
-│   ├── session.go              Session 接口（6 方法：ID/Metadata/State/SetState/Append/Messages）+ NewSession + SessionOption + inMemorySession
+│   ├── session.go              Session 接口（7 方法：ID/Metadata/State/SetState/Append/AppendUser/Messages）+ NewSession + SessionOption + inMemorySession
 │   └── context.go              NewContext / FromContext / Ensure
 │
 ├── compact/
-│   ├── compact.go              Compactor 接口 + Chain + WithTokenCounter
+│   ├── compact.go              Compactor 接口 + Chain
 │   ├── window.go               NewWindow(opts...)
-│   ├── budget.go               NewToolResultBudget(maxBytes)
-│   ├── summary.go              NewBlockSummarize(opts...)
-│   ├── summarizer.go           NewModelSummarizer(provider, opts...) + SummarizerOption
-│   └── hint.go                 WithHint / HintShrink / GetHint
+│   ├── summary.go              NewSummarize(opts...) + WithTokenCounter
+│   └── summarizer.go           NewModelSummarizer(provider, opts...) + SummarizerOption
 │
 ├── hook/
 │   ├── hook.go                 Hook 接口（6 方法）+ Noop 嵌入式默认 + ToolCall/Turn/TurnSummary carrier
@@ -300,6 +305,7 @@ blades/
 │   └── inmemory.go             in-memory Memory 实现
 │
 ├── internal/
+│   ├── execute/                工具解析、车道规划与策略检查
 │   └── convert/                Event ↔ Message 唯一私有转换（PromptToMessage / SteerToMessage / ToolResultToMessage / ChunkToOutputs / ResponseToAssistantMessageEnd）
 └── contrib/                    provider/preset/observability 集成
 ```
@@ -384,7 +390,7 @@ model/      -> content/ + tools/                       // Request.Tools []tools.
 event/      -> content/ + model/                       // events reuse model.Usage
 
 session/    -> model/
-compact/    -> model/, content/, session/                // Compactor + provider-direct Summarizer
+compact/    -> model/, content/                          // Compactor + provider-direct Summarizer
 memory/     -> content/                                 // Memory.Recall 返回 []content.Part
 prompt/     -> content/, memory/                        // Memory section 引用
 hook/       -> content/, event/, model/, tools/
@@ -394,7 +400,10 @@ flow/       -> blades/, event/
 
 internal/convert/ -> content/, event/, model/
 
-blades/     -> event/, content/, model/, tools/, session/, compact/, hook/, policy/, prompt/, internal/convert/
+plugin/     -> content/, model/, tools/, hook/, policy/, prompt/
+plugin/activator/ -> plugin/, content/, model/, tools/, hook/, policy/, prompt/
+skills/     -> plugin/, content/, model/, tools/, prompt/
+blades/     -> event/, content/, model/, tools/, session/, compact/, hook/, policy/, prompt/, plugin/, skills/, internal/convert/, internal/execute/
 
 contrib/*   -> model/ 或 tools/
 ```
@@ -413,17 +422,18 @@ contrib/*   -> model/ 或 tools/
 
 | 包 | 核心类型 | 示例 |
 |----|----------|------|
-| `blades` (root) | `Agent`, `RunningAgent`, `NewAgent`, `AgentOption`, `NewAgentTool`, `NewContext`/`FromContext`, `ContextWindow`, `BudgetError`, `ContextWindowFrom`, `Runner`/`Result`/`NewRunner`/`RunnerOption`（`Run`/`RunStream`/`RunLive`）, `WithModel`/`WithTools`/`WithToolsResolver`/`WithPolicy`/`WithHooks`/`WithCompact`/`WithContextBudget`/`WithTokenCounter`/`WithPrompt`/`WithDescription` | `blades.Agent` |
+| `blades` (root) | `Agent`, `RunningAgent`, `NewAgent`, `AgentOption`, `NewAgentTool`, `NewContext`/`FromContext`, `Runner`/`Result`/`NewRunner`/`RunnerOption`（`Run`/`RunStream`/`RunLive`）, `WithModel`/`WithTools`/`WithToolsResolver`/`WithPolicy`/`WithHooks`/`WithCompact`/`WithContextWindow`/`WithTokenCounter`/`WithPlugins`/`WithFeatures`/`WithSkills`/`WithPrompt`/`WithDescription` | `blades.Agent` |
 | `content` | `Part`（公开 `ContentKind() Kind`），`Kind` 与内置 kind，`Text`，`TextFromParts`，`NewParts(inputs ...any) []Part`，`FilePart{URI, MIME, Filename}`，`FileRefPart{ID, MIME}`，`DataPart{Bytes, MIME, Filename}`，`Thinking{Text, Signature []byte}`，`ToolUse{ID, Name, Input}`，`ToolResult{ID, Name, Parts, IsError}` | `content.NewParts("hi", content.FilePart{...})` |
 | `event` | `Input`（sealed：`input()`）, `Output`（sealed：`output()`）, `Prompt`, `Steer`, `Abort{Reason}`, `Pause`, `Resume`, `TextDelta`, `ThinkingDelta`, `ToolStart`, `ToolDelta`, `ToolEnd`, `AssistantMessageEnd`（含 call-local `Usage`）, `Action`, `LoopExit{Escalate}`, `Handoff{Agent}`, `TurnEnd`（含 `Text()`）, `Error`, `Done`, `StopReason`, `Usage`；构造糖：`NewPrompt`, `NewSteer` | `event.NewPrompt("hi", content.DataPart{...})` |
-| `model` | `Message{Role, Parts []content.Part, Metadata MessageMetadata}`, `MessageMetadata{Provider, API, Model}`, `Role`, `RoleUser`/`RoleAssistant`/`RoleTool`, `Provider`(Name+Generate+Stream `iter.Seq2`), `TokenCounter`/`TokenCount`/`ApproxTokenCounter`, `EmbeddingProvider`, `Request{Model, System, Messages, Tools []tools.ToolSpec, Options}`, `Response{Message, StopReason, Usage}`, `Chunk{Parts, StopReason, Usage}`, `Option` sealed（`CacheHint`/`ReasoningEffort`/`ResponseFormat`/`Sampling`/`ParallelToolCalls`）, `Usage`, `StopReason`, `Collect`, `MergeOptions` | `model.Provider` |
-| `tools` | `Tool`(Spec+Handle 两方法), `ToolSpec{Name, Description, InputSchema, OutputSchema}`, `Result{Parts []content.Part}`, `Resolver`(List+Resolve), `ToolFilter`, `ToolContext`(ID+Spec), `NewContext`/`FromContext`, `ErrLoopExit`/`ErrHandoff` | `tools.Tool` |
+| `model` | `Message{Role, Parts []content.Part, Metadata MessageMetadata}`, `MessageMetadata{Provider, API, Model}`, `Role`, `RoleUser`/`RoleAssistant`/`RoleTool`, `Provider`(Name+Generate+Stream `iter.Seq2`), `TokenCounter`/`TokenCount`/`ApproxTokenCounter`, `EmbeddingProvider`, `Request{Model, System, Messages, Tools []tools.ToolSpec, Options}`, `Response{Message, StopReason, Usage}`, `Chunk{Parts, StopReason, Usage}`, `Option` sealed（`CacheHint`/`ToolAnchors`/`ReasoningEffort`/`ResponseFormat`/`Sampling`/`ParallelToolCalls`）, `Usage`, `StopReason`, `Collect`, `MergeOptions` | `model.Provider` |
+| `tools` | `Tool`(Spec+Handle 两方法), `ToolSpec{Name, Description, InputSchema, OutputSchema}`, `Result{Parts []content.Part}`, `Resolver`(List+Resolve), `DynamicResolver`, `ErrResolveFeedback`, `Schedule`, `ScheduledTool`, `ToolFilter`, `ToolContext`(ID+Spec), `NewContext`/`FromContext`, `ErrLoopExit`/`ErrHandoff` | `tools.Tool` |
+| `plugin` | `Plugin`, `Compiler`, `Runner`, `ContextInjector`, `TurnPlanner`, `TurnPlan` | `plugin.New(name, opts...)` |
 | `prompt` | `Builder`(接口), `Section`(函数类型), `Static`/`Dynamic`/`System`/`Memory` 工厂, `New` | `prompt.Builder` |
 | `flow` | `NewSequentialAgent`/`NewParallelAgent`/`NewLoopAgent`/`NewRoutingAgent`/`NewDeepAgent` 与对应 `*Config` 结构体 | `flow.NewParallelAgent(cfg)` |
-| `session` | `Session`(6 方法 append-only), `NewSession`, `WithSessionID`/`WithMessages`/`WithMetadata`/`WithState`, `NewContext`/`FromContext`/`Ensure` | `session.Session` |
+| `session` | `Session`(7 方法 append-only), `NewSession`, `WithSessionID`/`WithMessages`/`WithMetadata`/`WithState`, `NewContext`/`FromContext`/`Ensure` | `session.Session` |
 | `policy` | `Policy`(Check 单方法), `Decision`, `Action`(Allow/Deny/Ask/Modify), `ToolRequest`, `Chain`/`AllowAll`/`DenyAll`/`Budget`/`RateLimit`/`SafetyCheck` | `policy.Policy` |
 | `hook` | `Hook`（6 方法），`Noop`，carrier `ToolCall`/`Turn`/`TurnSummary`，`Abort`/`ErrAbort`/`AbortError`/`IsAbort` | `hook.Hook` |
-| `compact` | `Compactor`(单方法接口), `Chain`, `NewWindow`, `NewToolResultBudget`, `NewBlockSummarize`, `NewModelSummarizer`, `Summarizer`, `WithTokenCounter`, `WithHint`/`HintShrink`/`GetHint` | `compact.Compactor` |
+| `compact` | `Compactor`(单方法接口), `Chain`, `NewWindow`, `NewSummarize`, `NewModelSummarizer`, `Summarizer`, `WithTokenCounter` | `compact.Compactor` |
 | `memory` | `Memory`(Recall+Remember+Forget), `Entry`, `Query`, `NewInMemory` | `memory.Memory` |
 
 ## 模块详细设计
@@ -436,7 +446,7 @@ Event 是用户协议层，定义 `event.Input` / `event.Output`，多模态字�
 - 从 Session + `prompt.Builder` + ToolSpec + Compact 构建 `model.Request`。
 - 调用 `model.Provider.Stream`。
 - 把 `model.Chunk` 中的文本和 thinking part 转成 `event.TextDelta` / `event.ThinkingDelta`。
-- 执行 tool wave：`BeforeTool` 做源顺序预处理；随后 `event.ToolStart` 按源顺序发出，policy check + Handle 并发执行，`AfterTool` / `event.ToolEnd` 按完成顺序发出；最终 `content.ToolResult` 按 assistant 源顺序追加到 Session。若希望模型一次最多返回一个工具调用，在 provider 构造时关闭 parallel tool calls。
+- 执行 tool wave：`BeforeTool` 做源顺序预处理；随后 `event.ToolStart` 按源顺序发出，各车道并发执行策略检查与 `Handle`，同车道内按源顺序执行，`AfterTool` / `event.ToolEnd` 按完成顺序发出；最终 `content.ToolResult` 按 assistant 源顺序追加到 Session。若希望模型一次最多返回一个工具调用，在 provider 构造时关闭 parallel tool calls。
 - 在完整 tool wave 后发出 mandatory `AssistantMessageEnd`，让消费者取得本次 primary call 的 response 与 usage；随后发出同一 call 的 `TurnEnd`。
 - 每个 turn / tool wave 边界非阻塞 drain active input：`agent_loop.go` 的 input queue helper 只分类 channel 事件；`Steer` 由下一个 turn 的 commit 路径写入，`Prompt` 排队为下一个 interaction 的 follow-up，`Abort` 结束当前 interaction。
 - interaction 闲置时 blocking wait follow-up：`Prompt` 或 idle `Steer` 开启新 interaction；input close 正常结束 Run。
@@ -503,16 +513,9 @@ v1 核心保留五个组合原语 + 一个 Agent→Tool 适配器：
 
 ### Session / Memory / Compact
 
-`session.Session` 面向 Agent Loop，提供消息历史的最小操作集（`ID/Metadata/State/SetState/Append/Messages` 6 方法 append-only），不存在 `Truncate / Replace / Checkpoint / Store` 概念。常用 fork 可由应用层用 `session.NewSession + session.WithMessages + session.WithMetadata` 组合；它不是接口的一部分。JSONL、SQLite、Redis 等持久化后端独立暴露自身 API，不在 `session/` 包内置。详见 [design-session.md](design-session.md)。
+`session.Session` 面向 Agent Loop，提供消息历史的最小操作集（`ID/Metadata/State/SetState/Append/AppendUser/Messages` 7 方法 append-only），不存在 `Truncate / Replace / Checkpoint / Store` 概念。常用 fork 可由应用层用 `session.NewSession + session.WithMessages + session.WithMetadata` 组合；它不是接口的一部分。JSONL、SQLite、Redis 等持久化后端独立暴露自身 API，不在 `session/` 包内置。详见 [design-session.md](design-session.md)。
 
-`compact.Compactor` 是一个纯函数式接口 `Compact(ctx, compact.Request) ([]*Message, error)`。Loop 在每个 turn 构建唯一的 primary `*model.Request` 之前**无条件**调用一次 `Compact`，由 Compactor 自身决定短路（已在预算内零成本透传）或工作（增量摘要、窗口裁剪、tool result 截断）。Compactor 永不写回 Session；其滚动状态（如 summarize 的 offset / summary 内容）通过 `Session.State()` 私有 key（`__compact_summary_offset__` / `__compact_summary_content__`）持久化。Compactor 为摘要而直接调用 `Provider.Generate` 时属于内部实现调用，不产生 turn、`AssistantMessageEnd` 或 `TurnEnd`。详见 [design-compact.md](design-compact.md) §触发时机 与 [design-event-agent-loop.md](design-event-agent-loop.md) §9。
-
-**增量与迭代两个契约支撑"按需控制上下文大小"**：
-
-- **增量压缩**：Session append-only ⇒ 消息下标稳定 ⇒ Compactor 仅需在 `Session.State()` 中维护单调递增的 `offset` 即可区分"已压缩区"与"未压缩区"，每次只对 `msgs[offset:]` 中新增的部分做工作，不会重复对已折叠的历史调用摘要 LLM。详见 [design-compact.md](design-compact.md) §增量压缩契约、[design-session.md](design-session.md) §为什么 append-only 是增量压缩的前提。
-- **迭代压缩不扩大 turn**：单次 `Compact` 调用内部循环折叠批次直到 ① 满足预算 ② `offset` 抵达 `len(msgs) - KeepRecent` 无可压区 ③ 触发安全阀；这些工作都发生在 primary call 之前。默认 Loop 不隐藏 provider-level context-too-long retry；自定义 runtime 使用 `HintShrink` retry 时，每次新的 `Provider.Stream` 尝试也必须开启新 turn。详见 [design-compact.md](design-compact.md) §迭代压缩契约、[design-event-agent-loop.md](design-event-agent-loop.md) §上下文超长与 retry 边界。
-
-`contextBuilder` 是 Session / Prompt / Compact 与 `*model.Request` 之间的装配逻辑，位于根包私有实现，按有序 pipeline 装配——**先装配完整请求，再判断是否压缩消息**：`snapshot ← session.Messages(ctx)`；`systemParts ← prompt.Builder.Build(ctx)`（memory 召回在此发生）；装配 `System / Messages / Tools / Options` 后按完整 request 计数；超过阈值时再调用 `compactor.Compact(ctx, compact.Request{Messages: snapshot, TokenCounter: counter})`，并将压缩视图写入最终请求。`WithContextBudget` 配置 input/system/messages/tools 预算，`WithTokenCounter` 显式配置完整 request 计数；未配置时使用 `model.ApproxTokenCounter`，且其总量包含结构化输出 Schema 等请求选项，不从 provider 自动探测；根包把 `ContextInfo` 暴露给 prompt/memory 构建期，把 `ContextStats` 暴露给 model hooks/provider 调用期。Compactor 仍仅处理 messages，prompt builder 仅构建 system，二者互不感知。详见 [design-context-management.md](design-context-management.md)。
+`contextBuilder` 在构建系统提示词、注入插件上下文并规划工具后，按 `model.ContextWindow` 的阈值决定是否压缩。`WithTokenCounter` 可替换默认的 `model.ApproxTokenCounter`。配置的 `compact.Compactor` 接收原始 Session 消息快照，输出只用于本轮请求。压缩后重新注入插件上下文并规划工具，确保可见工具与保留的历史一致。详见[上下文管理](design-context-management.md)。
 
 `memory/` 提供 `Memory` 接口（`Recall + Remember + Forget` 三方法，围绕 `Entry` / `Query` 结构体），不在根 Agent 内置。应用层在 prompt builder 中调用 `memory.Recall` 注入相关记忆，在 turn 结束后调用 `memory.Remember` 写入已归一化的单条 Entry，并在用户撤回 / TTL 过期 / 人工纠错时通过 `memory.Forget(ctx, entry)` 删除条目（按 Entry.ID，空 ID 报错）。Memory 不进根 Agent 配置；保持根包极简。
 
@@ -527,10 +530,11 @@ v1 核心保留五个组合原语 + 一个 Agent→Tool 适配器：
 | [design-event-agent-loop.md](design-event-agent-loop.md) | Event 协议、Agent Loop 顺序流程与行为事件 hook、Event/Message 转换边界 |
 | [design-model-provider.md](design-model-provider.md) | `model/` Message、Part、Provider、Request/Response、重试、token 计数 |
 | [design-prompt.md](design-prompt.md) | `prompt/` Builder、Section、缓存断点和静态/动态 prompt 组织 |
-| [design-compact.md](design-compact.md) | `compact/` Compactor 接口与内置实现（Window/ToolResultBudget/Summarize/Chain），provider invariant 保护策略 |
+| [design-compact.md](design-compact.md) | `compact/` Compactor 接口与内置实现（Window/Summarize/Chain），provider invariant 保护策略 |
+| [design-plugin.md](design-plugin.md) | 插件生命周期、工具可见性、激活与调度 |
 | [design-tool-system.md](design-tool-system.md) | `tools/` Tool、Result、Resolver、Filter 和执行上下文 |
 | [design-hook-extension.md](design-hook-extension.md) | 单一 Hook 接口与应用事件隔离 |
-| [design-session.md](design-session.md) | Session 接口（6 方法 append-only）、Context helper（NewContext/FromContext/Ensure）、view-only compaction 边界 |
+| [design-session.md](design-session.md) | Session 接口（7 方法 append-only）、Context helper（NewContext/FromContext/Ensure）、view-only compaction 边界 |
 | [design-policy-mode.md](design-policy-mode.md) | policy core（v1 单边界 ToolRequest，单向依赖 tools/）与应用交互模式边界 |
 | [design-agent-orchestration.md](design-agent-orchestration.md) | `flow/` 组合、Agent-as-Tool 和多 Agent 边界 |
 | [design-memory.md](design-memory.md) | `memory.Memory` 接口（Recall+Remember+Forget）、`Entry` / `Query` 数据载体、应用层注入策略与异步抽取/遗忘边界 |

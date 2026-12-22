@@ -43,6 +43,8 @@ func WithToolsResolver(r tools.Resolver) AgentOption {
 	}
 }
 
+// WithPlugins appends plugins in registration order. NewAgent and Fork compile
+// and validate them before the first run.
 func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 	return func(a *llmAgent) {
 		a.plugins = append(a.plugins, plugins...)
@@ -55,12 +57,15 @@ var agentFeatures = []model.FeatureSpec{
 	model.InlineToolsFeatureSpec,
 }
 
+// WithFeatures sets the agent's feature gates. Configure provider gates
+// separately to enable the corresponding request encoding.
 func WithFeatures(gates map[string]bool) AgentOption {
 	return func(a *llmAgent) {
 		a.features = model.NewFeatures(gates, agentFeatures...)
 	}
 }
 
+// WithSkills registers the supplied skills through the default skills plugin.
 func WithSkills(skillList ...skills.Skill) AgentOption {
 	if len(skillList) == 0 {
 		return func(*llmAgent) {}

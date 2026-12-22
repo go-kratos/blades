@@ -1,3 +1,13 @@
+---
+type: design
+title: Progressive Skill Loading
+date: 2026-12-22
+status: implemented
+parent: design-agent-framework.md
+related: [design-plugin.md, design-tool-system.md, design-model-provider.md]
+tags: [skills, plugin, tools]
+---
+
 # Progressive Skill Loading
 
 ## Goals
@@ -56,6 +66,8 @@ The built-in implementation allows files under `scripts/` to be inspected as res
 
 ## Current Scope
 
-This stage implements progressive loading for Skill instructions and Tools declared by `allowed-tools`. Tools that are not declared by any Skill remain visible for the whole run. Skill loading changes visibility from the next model call. Across runs, disclosure is derived from the history actually supplied to the model rather than from shared process state.
+A skill can gate tools by local name, namespaced name or glob pattern in `allowed-tools`. A tool matching multiple skills becomes visible when any matching skill is loaded. The skills plugin leaves unrelated tools alone. Other plugins may still limit their visibility.
 
-When `load_skill` unlocks gated tools via `allowed-tools`, `skills.Disclosure.ToolAnchors` automatically records the first `load_skill` `ToolResult.ID` that disclosed each tool and attaches `model.ToolAnchors` to `model.Request.Options` after compaction. Providers keep default behavior unchanged unless inline tool anchoring (`model.FeatureInlineTools`, or `openai.WithResponsesToolAnchoring` on `/v1/responses`) is explicitly enabled on the provider instance, in which case newly unlocked tools are declared inline at their `load_skill` anchor without invalidating top-level `tools[]` prompt-cache prefixes.
+Turn planners run in registration order. If a skill should filter tools discovered by an activator's lazy resolver, register the activator before the skills plugin so those tools are present when the skill filters the list.
+
+The agent recomputes disclosure after compaction. If the successful load result is gone, its tools are hidden again unless another visible load unlocks them. For visible tools, `skills.Disclosure.ToolAnchors` records the first unlocking call ID. The agent attaches the anchors to `model.Request.Options`. Providers send the full list by default. With [inline anchoring](design-model-provider.md) enabled, tools whose load result lacks a matching assistant call stay at the top level.

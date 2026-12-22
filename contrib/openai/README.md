@@ -81,6 +81,8 @@ provides the equivalent `WithResponsesContentPartEncoders` option.
 
 `WithParallelToolCalls(false)` maps to OpenAI `parallel_tool_calls=false`. The Agent Loop does not read this option; it only executes the tool calls the model actually returns.
 
+Chat maps `reasoning_content` or `reasoning` from compatible responses and streaming deltas to `content.Thinking`. When replaying assistant history, Chat sends those parts as `reasoning_content`.
+
 Chat tool-call arguments are syntax-checked and semantically repaired by default after all argument deltas have been accumulated. The default `jsonrepair.PermissiveEngine` can normalize or discard malformed syntax, while valid JSON remains byte-for-byte unchanged. Disable receive-side repair to retain strict rejection:
 
 ```go
@@ -116,19 +118,23 @@ Use `WithResponsesToolInputJSONRepairer` for a custom repairer; passing nil disa
 
 ## Feature Gates & Responses Tool Anchoring
 
-Each `NewChat` and `NewResponses` provider instance owns an isolated `model.Features` evaluator with all gates disabled by default:
+Each provider evaluates its own gates, which default to off. `model.FeaturePromptCache` maps the first nonempty `model.CacheHint.Key` to `prompt_cache_key`. Enable it on the agent with `blades.WithFeatures(gates)` as well to use the session ID as the key.
 
-- `model.FeaturePromptCache` (`"PromptCache"`): maps `model.CacheHint{Key: "..."}` to `prompt_cache_key`.
-- `model.FeatureInlineTools` (`"InlineTools"`): splits `model.ToolAnchors` via `model.ResolveToolAnchors`, keeping baseline `tools[]` stable and declaring newly disclosed tools inline (`<tools_added>` on Chat `role: "tool"` messages; `developer` notice + `additional_tools` items by default on Responses).
+`model.FeatureInlineTools` enables `model.ResolveToolAnchors`. The provider keeps baseline tools at the top level. A tool whose first anchor lacks a matching call and result stays in the baseline. If the baseline would be empty, all tools stay at the top level.
 
-For the `/v1/responses` endpoint, `WithResponsesToolAnchoring` explicitly selects between the two inline tool anchoring wire formats (or disables anchoring):
+Chat appends a `<tools_added>` block to the matching tool message. Responses uses `additional_tools` by default when inline tools are enabled. A recognized `WithResponsesToolAnchoring` mode overrides the provider gate in either direction.
 
-- `openai.ResponsesToolAnchoringAdditionalTools` (`"additional_tools"`): `developer` incremental notice + `additional_tools` input item (official Responses API).
-- `openai.ResponsesToolAnchoringToolSearch` (`"tool_search"`): synthetic client `tool_search_call` + `tool_search_output` input items with `defer_loading: true` (for Responses relays that do not pass `additional_tools` through).
-- `openai.ResponsesToolAnchoringOff` (`"off"`): disables inline tool anchoring and sends full `Request.Tools` at top level.
+| Responses mode | Encoding |
+| --- | --- |
+| `ResponsesToolAnchoringAdditionalTools` | A developer notice and an `additional_tools` item after the tool outputs |
+| `ResponsesToolAnchoringToolSearch` | Synthetic client `tool_search_call` and `tool_search_output` items with `defer_loading: true` |
+| `ResponsesToolAnchoringToolsAdded` | A `<tools_added>` block in the matching `function_call_output` text |
+| `ResponsesToolAnchoringOff` | All tools in the top-level `tools` array |
+
+Choose a format supported by the endpoint. Text declarations require a model that can call tools introduced in tool output. See the [provider configuration examples](../providers/doc.go).
 
 ```go
-// Official Responses API using developer additional_tools + prompt_cache_key
+// Responses with additional_tools and cache key support
 responsesProvider := openai.NewResponses("gpt-5.6",
     openai.WithResponsesFeatures(map[string]bool{
         model.FeaturePromptCache: true,
