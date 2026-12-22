@@ -119,6 +119,7 @@ type compiledTarget struct {
 	instructions string
 	tools        []tools.Tool
 	toolNames    []string
+	resolver     tools.Resolver
 	source       plugin.Plugin
 }
 
@@ -233,8 +234,13 @@ func (p *Plugin) registerTargetPlugin(raw plugin.Plugin) (compiledTarget, error)
 		description = d.Description()
 	}
 
+	var rawResolver tools.Resolver
+	if rp, ok := unwrapped.(plugin.ResolverProvider); ok {
+		rawResolver = rp.Resolver()
+	}
+
 	rawTools := plugin.CollectTools([]plugin.Plugin{unwrapped})
-	cleanTools, toolNames, err := p.registerTargetTools(id, rawTools)
+	cleanTools, toolNames, err := p.registerTargetTools(id, rawTools, rawResolver != nil)
 	if err != nil {
 		return compiledTarget{}, err
 	}
@@ -247,6 +253,7 @@ func (p *Plugin) registerTargetPlugin(raw plugin.Plugin) (compiledTarget, error)
 		instructions: instructions,
 		tools:        cleanTools,
 		toolNames:    toolNames,
+		resolver:     rawResolver,
 		source:       unwrapped,
 	}
 	p.targets = append(p.targets, ct)
@@ -293,7 +300,7 @@ func duplicateTargetPluginError(id, existingID string) error {
 	return fmt.Errorf("activator: duplicate plugin %q (conflicts with %q)", id, existingID)
 }
 
-func (p *Plugin) registerTargetTools(id string, rawTools []tools.Tool) ([]tools.Tool, []string, error) {
+func (p *Plugin) registerTargetTools(id string, rawTools []tools.Tool, hasResolver bool) ([]tools.Tool, []string, error) {
 	var (
 		cleanTools  []tools.Tool
 		toolNames   []string
@@ -325,7 +332,7 @@ func (p *Plugin) registerTargetTools(id string, rawTools []tools.Tool) ([]tools.
 			p.targetsByTool[origName] = append(p.targetsByTool[origName], id)
 		}
 	}
-	if len(cleanTools) == 0 {
+	if len(cleanTools) == 0 && !hasResolver {
 		return nil, nil, fmt.Errorf("activator: plugin %q must declare at least one tool", id)
 	}
 	return cleanTools, toolNames, nil
@@ -470,17 +477,56 @@ func (p *Plugin) Tools() []tools.Tool {
 	return out
 }
 
-func (p *Plugin) PlanTurn(_ context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
+func (p *Plugin) PlanTurn(ctx context.Context, turn plugin.TurnContext) (plugin.TurnPlan, error) {
 	if len(p.targets) == 0 {
 		return plugin.TurnPlan{Tools: turn.Tools, Resolver: turn.Resolver}, nil
 	}
 	state := p.stateFromMessages(turn.Messages)
 	visible := state.filterTools(turn.Tools)
+	resolvedTools, dynamicNames, err := state.collectActivatedResolverTools(ctx, visible)
+	if err != nil {
+		return plugin.TurnPlan{}, err
+	}
+	visible = append(visible, resolvedTools...)
 	return plugin.TurnPlan{
 		Tools:    visible,
 		Resolver: state.wrapResolver(turn.Resolver),
-		Anchors:  state.toolAnchors(visible),
+		Anchors:  state.toolAnchors(visible, dynamicNames),
 	}, nil
+}
+
+func (p *Plugin) resolveTargetTools(ctx context.Context, target compiledTarget) ([]tools.Tool, []string, error) {
+	names := slices.Clone(target.toolNames)
+	if target.resolver == nil {
+		return nil, names, nil
+	}
+	raw, err := listTargetResolver(ctx, target.resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	wrapped := make([]tools.Tool, 0, len(raw))
+	for _, t := range raw {
+		if t == nil {
+			continue
+		}
+		scoped := p.prepareTargetTool(t, target.id)
+		wireName := strings.TrimSpace(scoped.Spec().Name)
+		if wireName == "" || wireName == p.WireToolName() {
+			continue
+		}
+		wrapped = append(wrapped, scoped)
+		if !slices.Contains(names, wireName) {
+			names = append(names, wireName)
+		}
+	}
+	return wrapped, names, nil
+}
+
+func listTargetResolver(ctx context.Context, r tools.Resolver) ([]tools.Tool, error) {
+	if dyn, ok := r.(tools.DynamicResolver); ok {
+		return dyn.ListTurn(ctx)
+	}
+	return r.List(ctx)
 }
 
 func (p *Plugin) resolveIdentifier(raw string) (string, bool) {
@@ -622,7 +668,49 @@ func (s activationState) filterTools(allTools []tools.Tool) []tools.Tool {
 	return visible
 }
 
-func (s activationState) toolAnchors(visibleTools []tools.Tool) model.ToolAnchors {
+func (s activationState) collectActivatedResolverTools(
+	ctx context.Context,
+	existing []tools.Tool,
+) ([]tools.Tool, map[string][]string, error) {
+	if len(s.order) == 0 {
+		return nil, nil, nil
+	}
+	seen := make(map[string]struct{}, len(existing))
+	for _, t := range existing {
+		if t != nil {
+			seen[t.Spec().Name] = struct{}{}
+		}
+	}
+	var (
+		added        []tools.Tool
+		dynamicNames map[string][]string
+	)
+	for _, act := range s.order {
+		target, ok := s.plugin.targetByID[act.pluginID]
+		if !ok || target.resolver == nil {
+			continue
+		}
+		resolved, names, err := s.plugin.resolveTargetTools(ctx, target)
+		if err != nil {
+			return nil, nil, err
+		}
+		if dynamicNames == nil {
+			dynamicNames = make(map[string][]string)
+		}
+		dynamicNames[target.id] = names
+		for _, t := range resolved {
+			wire := t.Spec().Name
+			if _, dup := seen[wire]; dup {
+				continue
+			}
+			seen[wire] = struct{}{}
+			added = append(added, t)
+		}
+	}
+	return added, dynamicNames, nil
+}
+
+func (s activationState) toolAnchors(visibleTools []tools.Tool, dynamicNames map[string][]string) model.ToolAnchors {
 	if len(s.order) == 0 || len(visibleTools) == 0 {
 		return model.ToolAnchors{}
 	}
@@ -648,8 +736,12 @@ func (s activationState) toolAnchors(visibleTools []tools.Tool) model.ToolAnchor
 		if !ok {
 			continue
 		}
+		candidateNames := target.toolNames
+		if dynNames, hasDyn := dynamicNames[target.id]; hasDyn {
+			candidateNames = dynNames
+		}
 		var unlocked []string
-		for _, name := range target.toolNames {
+		for _, name := range candidateNames {
 			if _, inVisible := visibleSet[name]; !inVisible {
 				continue
 			}
@@ -691,14 +783,41 @@ func (noopResolver) List(context.Context) ([]tools.Tool, error)          { retur
 func (noopResolver) Resolve(context.Context, string) (tools.Tool, error) { return nil, nil }
 
 func (s activationState) wrapResolver(inner tools.Resolver) tools.Resolver {
-	if inner == nil {
-		inner = noopResolver{}
+	activeResolvers := s.collectActiveTargetResolvers()
+	combinedInner := plugin.ChainResolvers(append(activeResolvers, inner)...)
+	if combinedInner == nil {
+		combinedInner = noopResolver{}
 	}
-	base := activatorResolver{state: s, inner: inner}
-	if dyn, ok := inner.(tools.DynamicResolver); ok {
+	base := activatorResolver{state: s, inner: combinedInner}
+	if dyn, ok := combinedInner.(tools.DynamicResolver); ok {
 		return dynamicActivatorResolver{activatorResolver: base, dynamic: dyn}
 	}
 	return base
+}
+
+func (s activationState) collectActiveTargetResolvers() []tools.Resolver {
+	if len(s.order) == 0 {
+		return nil
+	}
+	var activePlugins []plugin.Plugin
+	for _, act := range s.order {
+		target, ok := s.plugin.targetByID[act.pluginID]
+		if !ok || target.resolver == nil {
+			continue
+		}
+		src := target.source
+		if s.plugin.cfg.namespaceTools {
+			compiled, err := plugin.CompileWithContext(s.plugin.compileContext(), []plugin.Plugin{src})
+			if err == nil && len(compiled) == 1 {
+				src = compiled[0]
+			}
+		}
+		activePlugins = append(activePlugins, src)
+	}
+	if len(activePlugins) == 0 {
+		return nil
+	}
+	return []tools.Resolver{plugin.CollectResolver(nil, activePlugins)}
 }
 
 type activatorResolver struct {
@@ -728,35 +847,57 @@ func (r dynamicActivatorResolver) ListTurn(ctx context.Context) ([]tools.Tool, e
 }
 
 func (r activatorResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
-	if owner, gated := r.state.plugin.lookupGatedOwner(name); gated {
-		if _, active := r.state.activated[owner]; !active {
-			return nil, &tools.ErrResolveFeedback{
-				Message: fmt.Sprintf(
-					"tool %q belongs to inactive plugin %q; call %s with identifier %q first, then invoke %q in the next turn",
-					name,
-					owner,
-					r.state.plugin.ToolName(),
-					owner,
-					name,
-				),
-			}
-		}
+	if inactive := r.state.lookupInactiveOwners(name); len(inactive) > 0 {
+		return nil, r.state.inactiveFeedbackError(name, inactive)
 	}
 	return r.inner.Resolve(ctx, name)
 }
 
-func (p *Plugin) lookupGatedOwner(name string) (string, bool) {
-	if owner, gated := p.gatedToolOwner[name]; gated {
-		return owner, true
+func (s activationState) lookupInactiveOwners(name string) []string {
+	if owner, gated := s.plugin.gatedToolOwner[name]; gated {
+		if _, active := s.activated[owner]; !active {
+			return []string{owner}
+		}
+		return nil
 	}
-	if !p.cfg.namespaceTools || strings.Contains(name, plugin.ToolNameSeparator) {
-		return "", false
+	if !s.plugin.cfg.namespaceTools || strings.Contains(name, plugin.ToolNameSeparator) {
+		return nil
 	}
-	owners := p.targetsByTool[name]
+	owners := s.plugin.targetsByTool[name]
+	if len(owners) == 0 {
+		return nil
+	}
+	var inactive []string
+	for _, owner := range owners {
+		if _, active := s.activated[owner]; active {
+			return nil
+		}
+		inactive = append(inactive, owner)
+	}
+	return inactive
+}
+
+func (s activationState) inactiveFeedbackError(name string, owners []string) error {
 	if len(owners) == 1 {
-		return owners[0], true
+		return &tools.ErrResolveFeedback{
+			Message: fmt.Sprintf(
+				"tool %q belongs to inactive plugin %q; call %s with identifier %q first, then invoke %q in the next turn",
+				name,
+				owners[0],
+				s.plugin.ToolName(),
+				owners[0],
+				name,
+			),
+		}
 	}
-	return "", false
+	return &tools.ErrResolveFeedback{
+		Message: fmt.Sprintf(
+			"tool %q belongs to inactive plugins (%s); call %s with the desired plugin identifier first, then invoke the tool in the next turn",
+			name,
+			strings.Join(owners, ", "),
+			s.plugin.ToolName(),
+		),
+	}
 }
 
 type activatePluginsTool struct {
@@ -791,7 +932,7 @@ type activatePluginsRequest struct {
 	Reason      string   `json:"reason"`
 }
 
-func (t activatePluginsTool) Handle(_ context.Context, input json.RawMessage) (*tools.Result, error) {
+func (t activatePluginsTool) Handle(ctx context.Context, input json.RawMessage) (*tools.Result, error) {
 	var req activatePluginsRequest
 	if err := json.Unmarshal(input, &req); err != nil {
 		return nil, fmt.Errorf("invalid %s arguments: %w", t.plugin.ToolName(), err)
@@ -823,10 +964,14 @@ func (t activatePluginsTool) Handle(_ context.Context, input json.RawMessage) (*
 			continue
 		}
 		target := t.plugin.targetByID[resolvedID]
+		_, discoveredNames, err := t.plugin.resolveTargetTools(ctx, target)
+		if err != nil {
+			return nil, fmt.Errorf("activate plugin %q: %w", target.id, err)
+		}
 		out.Activated = append(out.Activated, activatedPluginInfo{
 			ID:           target.id,
 			Name:         target.displayName,
-			Tools:        slices.Clone(target.toolNames),
+			Tools:        discoveredNames,
 			Instructions: target.instructions,
 		})
 	}
