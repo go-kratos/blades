@@ -1,11 +1,12 @@
 package openai
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"strings"
+	"text/template"
 
 	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/tools"
@@ -71,10 +72,7 @@ type chatInlineToolSpec struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
-type toolsAddedXML struct {
-	XMLName xml.Name `xml:"tools_added"`
-	Body    string   `xml:",innerxml"`
-}
+var toolsAddedTmpl = template.Must(template.New("tools_added").Parse("<tools_added>\n{{range .}}{{.}}\n{{end}}</tools_added>"))
 
 func formatChatToolsAddedBlock(notice string, anchor model.ResolvedToolAnchor) (string, error) {
 	lines := make([]string, 0, len(anchor.Tools)+1)
@@ -98,15 +96,11 @@ func formatChatToolsAddedBlock(notice string, anchor model.ResolvedToolAnchor) (
 		}
 		lines = append(lines, string(line))
 	}
-	body := "\n"
-	if len(lines) > 0 {
-		body = "\n" + strings.Join(lines, "\n") + "\n"
-	}
-	encoded, err := xml.Marshal(toolsAddedXML{Body: body})
-	if err != nil {
+	var buf bytes.Buffer
+	if err := toolsAddedTmpl.Execute(&buf, lines); err != nil {
 		return "", err
 	}
-	return string(encoded), nil
+	return buf.String(), nil
 }
 
 func mergeAnchorToolsAndInstructions(anchors []model.ResolvedToolAnchor) ([]tools.ToolSpec, []string) {

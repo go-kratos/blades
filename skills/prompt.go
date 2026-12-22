@@ -1,8 +1,9 @@
 package skills
 
 import (
-	"encoding/xml"
+	"bytes"
 	"strings"
+	"text/template"
 )
 
 // DefaultSystemInstruction explains how skills are discovered and loaded.
@@ -22,43 +23,47 @@ func defaultSystemInstruction(loadToolName, loadResourceToolName string) string 
 	).Replace(DefaultSystemInstruction)
 }
 
-var xmlDelimiterReplacer = strings.NewReplacer(
-	"&", "&amp;",
-	"<", "&lt;",
-	">", "&gt;",
+var (
+	xmlDelimiterReplacer = strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+	)
+	availableSkillsTmpl = template.Must(template.New("available_skills").Funcs(template.FuncMap{
+		"xmlText": xmlDelimiterReplacer.Replace,
+	}).Parse(`<available_skills>
+{{- range .}}
+  <skill>
+    <name>{{xmlText .Name}}</name>
+    <description>{{xmlText .Description}}</description>
+  </skill>
+{{- end}}
+</available_skills>`))
 )
 
-type availableSkillsXML struct {
-	XMLName xml.Name       `xml:"available_skills"`
-	Skills  []skillItemXML `xml:"skill"`
-}
-
-type skillItemXML struct {
-	Name        rawXMLText `xml:"name"`
-	Description rawXMLText `xml:"description"`
-}
-
-type rawXMLText struct {
-	Value string `xml:",innerxml"`
+type skillPromptItem struct {
+	Name        string
+	Description string
 }
 
 // FormatSkillsAsXML formats the compact skill catalog injected into the system prompt.
 func FormatSkillsAsXML(skillList []Skill) string {
-	doc := availableSkillsXML{
-		Skills: make([]skillItemXML, 0, len(skillList)),
-	}
+	items := make([]skillPromptItem, 0, len(skillList))
 	for _, skill := range skillList {
 		if skill == nil {
 			continue
 		}
-		doc.Skills = append(doc.Skills, skillItemXML{
-			Name:        rawXMLText{Value: xmlDelimiterReplacer.Replace(skill.Name())},
-			Description: rawXMLText{Value: xmlDelimiterReplacer.Replace(skill.Description())},
+		items = append(items, skillPromptItem{
+			Name:        skill.Name(),
+			Description: skill.Description(),
 		})
 	}
-	encoded, err := xml.MarshalIndent(doc, "", "  ")
-	if err != nil {
+	if len(items) == 0 {
+		return "<available_skills></available_skills>"
+	}
+	var buf bytes.Buffer
+	if err := availableSkillsTmpl.Execute(&buf, items); err != nil {
 		return ""
 	}
-	return string(encoded)
+	return buf.String()
 }

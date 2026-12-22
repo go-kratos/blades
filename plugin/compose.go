@@ -1,11 +1,12 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
+	"text/template"
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/hook"
@@ -93,29 +94,38 @@ func startSingleRun(ctx context.Context, p Plugin) (Plugin, error) {
 	return r.NewRun(ctx)
 }
 
-const toolsBlockDescription = "The tools you can use below"
-
-var xmlTextDelimiterReplacer = strings.NewReplacer(
-	"&", "&amp;",
-	"<", "&lt;",
-	">", "&gt;",
+var (
+	xmlAttrReplacer = strings.NewReplacer(
+		"&", "&amp;",
+		`"`, "&quot;",
+		"<", "&lt;",
+		">", "&gt;",
+	)
+	xmlTextDelimiterReplacer = strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+	)
+	systemToolsTmpl = template.Must(template.New("tools").Funcs(template.FuncMap{
+		"xmlAttr": xmlAttrReplacer.Replace,
+		"xmlText": xmlTextDelimiterReplacer.Replace,
+	}).Parse(`<tools description="The tools you can use below">
+{{- range .}}
+{{- if .Instructions}}
+<tool name="{{xmlAttr .Name}}">
+<tool.instructions>{{.Instructions}}</tool.instructions>
+</tool>
+{{- else}}
+<tool name="{{xmlAttr .Name}}">{{xmlText .Description}}</tool>
+{{- end}}
+{{- end}}
+</tools>`))
 )
 
-type toolsBlockXML struct {
-	XMLName     xml.Name `xml:"tools"`
-	Description string   `xml:"description,attr"`
-	Body        string   `xml:",innerxml"`
-}
-
-type toolItemXML struct {
-	XMLName xml.Name `xml:"tool"`
-	Name    string   `xml:"name,attr"`
-	Body    string   `xml:",innerxml"`
-}
-
-type toolInstructionsXML struct {
-	XMLName xml.Name `xml:"tool.instructions"`
-	Body    string   `xml:",innerxml"`
+type pluginPromptItem struct {
+	Name         string
+	Instructions string
+	Description  string
 }
 
 func CollectPrompts(plugins []Plugin) []prompt.Builder {
@@ -141,58 +151,49 @@ func SystemPromptSection(plugins []Plugin) prompt.Section {
 }
 
 func FormatSystemPromptXML(ctx context.Context, plugins []Plugin) (string, error) {
-	var items []string
+	items := make([]pluginPromptItem, 0, len(plugins))
 	for _, p := range plugins {
-		item, err := formatPluginToolXML(ctx, p)
+		item, ok, err := buildPluginPromptItem(ctx, p)
 		if err != nil {
 			return "", err
 		}
-		if item != "" {
+		if ok {
 			items = append(items, item)
 		}
 	}
 	if len(items) == 0 {
 		return "", nil
 	}
-	encoded, err := xml.Marshal(toolsBlockXML{
-		Description: toolsBlockDescription,
-		Body:        "\n" + strings.Join(items, "\n") + "\n",
-	})
-	if err != nil {
+	var buf bytes.Buffer
+	if err := systemToolsTmpl.Execute(&buf, items); err != nil {
 		return "", err
 	}
-	return string(encoded), nil
+	return buf.String(), nil
 }
 
-func formatPluginToolXML(ctx context.Context, p Plugin) (string, error) {
+func buildPluginPromptItem(ctx context.Context, p Plugin) (pluginPromptItem, bool, error) {
 	instructions, err := buildPluginInstructions(ctx, p)
 	if err != nil {
-		return "", err
+		return pluginPromptItem{}, false, err
 	}
 	if instructions != "" {
-		instXML, err := xml.Marshal(toolInstructionsXML{Body: instructions})
-		if err != nil {
-			return "", err
-		}
-		itemXML, err := xml.Marshal(toolItemXML{
-			Name: p.Name(),
-			Body: "\n" + string(instXML) + "\n",
-		})
-		return string(itemXML), err
+		return pluginPromptItem{
+			Name:         p.Name(),
+			Instructions: instructions,
+		}, true, nil
 	}
 	desc, ok := p.(Describer)
 	if !ok {
-		return "", nil
+		return pluginPromptItem{}, false, nil
 	}
 	summary := strings.TrimSpace(desc.Description())
 	if summary == "" {
-		return "", nil
+		return pluginPromptItem{}, false, nil
 	}
-	itemXML, err := xml.Marshal(toolItemXML{
-		Name: p.Name(),
-		Body: xmlTextDelimiterReplacer.Replace(summary),
-	})
-	return string(itemXML), err
+	return pluginPromptItem{
+		Name:        p.Name(),
+		Description: summary,
+	}, true, nil
 }
 
 func buildPluginInstructions(ctx context.Context, p Plugin) (string, error) {
