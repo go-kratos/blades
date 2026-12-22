@@ -106,20 +106,20 @@ var (
 		"<", "&lt;",
 		">", "&gt;",
 	)
-	systemToolsTmpl = template.Must(template.New("tools").Funcs(template.FuncMap{
+	systemPluginsTmpl = template.Must(template.New("plugins").Funcs(template.FuncMap{
 		"xmlAttr": xmlAttrReplacer.Replace,
 		"xmlText": xmlTextDelimiterReplacer.Replace,
-	}).Parse(`<tools description="The tools you can use below">
+	}).Parse(`<plugins description="The plugins you can use below">
 {{- range .}}
 {{- if .Instructions}}
-<tool name="{{xmlAttr .Name}}">
-<tool.instructions>{{.Instructions}}</tool.instructions>
-</tool>
+<plugin name="{{xmlAttr .Name}}">
+<plugin.instructions>{{.Instructions}}</plugin.instructions>
+</plugin>
 {{- else}}
-<tool name="{{xmlAttr .Name}}">{{xmlText .Description}}</tool>
+<plugin name="{{xmlAttr .Name}}">{{xmlText .Description}}</plugin>
 {{- end}}
 {{- end}}
-</tools>`))
+</plugins>`))
 )
 
 type pluginPromptItem struct {
@@ -165,7 +165,7 @@ func FormatSystemPromptXML(ctx context.Context, plugins []Plugin) (string, error
 		return "", nil
 	}
 	var buf bytes.Buffer
-	if err := systemToolsTmpl.Execute(&buf, items); err != nil {
+	if err := systemPluginsTmpl.Execute(&buf, items); err != nil {
 		return "", err
 	}
 	return buf.String(), nil

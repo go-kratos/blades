@@ -93,8 +93,8 @@ func TestAgentPluginBundlesPromptToolsPolicyAndHooks(t *testing.T) {
 	reqs := capture.Requests()
 	require.Len(t, reqs, 2)
 	assert.Contains(t, reqs[0].System, "You are an analyst.")
-	assert.Contains(t, reqs[0].System, `<tools description="The tools you can use below">`)
-	assert.Contains(t, reqs[0].System, "<tool name=\"database\">\n<tool.instructions>Always prefer parameterized SQL.</tool.instructions>\n</tool>")
+	assert.Contains(t, reqs[0].System, `<plugins description="The plugins you can use below">`)
+	assert.Contains(t, reqs[0].System, "<plugin name=\"database\">\n<plugin.instructions>Always prefer parameterized SQL.</plugin.instructions>\n</plugin>")
 	assert.ElementsMatch(t, []string{"run_sql", "drop_table"}, toolNames(reqs[0].Tools))
 
 	end1, ok := findToolEnd(outputs, "c1")

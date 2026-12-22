@@ -58,6 +58,22 @@ type Describer interface {
 	Description() string
 }
 
+type DisplayNamer interface {
+	DisplayName() string
+}
+
+func DisplayName(p Plugin) string {
+	if p == nil {
+		return ""
+	}
+	if dn, ok := p.(DisplayNamer); ok {
+		if title := strings.TrimSpace(dn.DisplayName()); title != "" {
+			return title
+		}
+	}
+	return p.Name()
+}
+
 type PromptProvider interface {
 	Prompt() prompt.Builder
 }

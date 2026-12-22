@@ -44,29 +44,29 @@ func TestAgentToolNamespaceEliminatesCollisionsAndRepairsCalls(t *testing.T) {
 			},
 		}),
 	)
-	actPlugin := activator.NewPlugin([]activator.Entry{
-		{
-			ID:          "jira",
-			Description: "Jira issues",
-			Tools: []tools.Tool{functionalTool{
+	actPlugin := activator.NewPlugin([]plugin.Plugin{
+		plugin.New(
+			"jira",
+			plugin.WithDescription("Jira issues"),
+			plugin.WithTools(functionalTool{
 				name: "list_issues",
 				fn: func(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
 					jiraCalls.Add(1)
 					return tools.TextResult("JIRA-101"), nil
 				},
-			}},
-		},
-		{
-			ID:          "linear",
-			Description: "Linear issues",
-			Tools: []tools.Tool{functionalTool{
+			}),
+		),
+		plugin.New(
+			"linear",
+			plugin.WithDescription("Linear issues"),
+			plugin.WithTools(functionalTool{
 				name: "list_issues",
 				fn: func(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
 					linearCalls.Add(1)
 					return tools.TextResult("LIN-202"), nil
 				},
-			}},
-		},
+			}),
+		),
 	})
 	pingTool := &countedSkillTool{name: "ping"}
 
@@ -76,7 +76,7 @@ func TestAgentToolNamespaceEliminatesCollisionsAndRepairsCalls(t *testing.T) {
 			dummyprovider.ToolUse("c_notion", "notion____search", json.RawMessage(`{}`)),
 			dummyprovider.ToolUse("c_ambig", "search", json.RawMessage(`{}`)),
 		}, dummyprovider.WithStopReason(model.StopToolUse)),
-		dummyprovider.ToolUseResponse("c_act", "activate_tools", json.RawMessage(`{"identifiers":["jira"],"reason":"fetch jira issues"}`)),
+		dummyprovider.ToolUseResponse("c_act", "activate_plugins", json.RawMessage(`{"identifiers":["jira"],"reason":"fetch jira issues"}`)),
 		dummyprovider.ToolUseResponse("c_jira", "jira~~__list_issues", json.RawMessage(`{}`)),
 		dummyprovider.TextResponse("All done."),
 	)
@@ -119,14 +119,14 @@ func TestAgentToolNamespaceEliminatesCollisionsAndRepairsCalls(t *testing.T) {
 		"ping",
 		"github____search",
 		"notion____search",
-		"activator____activate_tools",
+		"activator____activate_plugins",
 	}, toolNames(reqs[0].Tools))
 
 	assert.Equal(t, []string{
 		"ping",
 		"github____search",
 		"notion____search",
-		"activator____activate_tools",
+		"activator____activate_plugins",
 		"jira____list_issues",
 	}, toolNames(reqs[2].Tools))
 

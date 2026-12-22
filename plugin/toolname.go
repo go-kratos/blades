@@ -413,6 +413,8 @@ func wrapNamespacedPlugin(p Plugin) Plugin {
 
 func (p namespacedPlugin) Name() string { return p.inner.Name() }
 
+func (p namespacedPlugin) DisplayName() string { return DisplayName(p.inner) }
+
 func (p namespacedPlugin) ToolNameMaxLength() int { return p.maxLen }
 
 func (p namespacedPlugin) NewRun(ctx context.Context) (Plugin, error) {

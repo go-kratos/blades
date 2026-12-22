@@ -17,7 +17,7 @@ tags: [agentos, plugin, skills, activator, inline-tools, concurrency, lanes]
 
 Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`tools.Tool` / `tools.Resolver`、`policy.Policy`、`hook.Hook`、`compact.Compactor` 与 `model.ToolAnchors`。然而当开发者构建一个完整的高级 Agent 特性（例如 Skills 渐进式披露、按需工具激活器、带权限与工作区锁的文件系统套件、Memory 工具集、任务/计划管理）时，单一特性往往需要同时横跨多个扩展点：
 
-1. **配套 System Prompt**（使用指南或轻量目录，如 `<available_skills>` / `<available_tools>`）。
+1. **配套 System Prompt**（使用指南或轻量目录，如 `<available_skills>` / `<available_plugins>`）。
 2. **一组内聚工具或动态 Resolver**，以及同批次调用间的并发/互斥调度规则（如同一路径的 `write_file` 与 `edit_file` 串行化）。
 3. **Turn 级工具可见性裁剪与内联锚定（`model.ToolAnchors`）**，在压缩前估算真实 token 预算、在压缩后根据可见消息历史决定 `Request.Tools`、附加内联锚点并冻结当前 tool wave 的可执行工具集。
 4. **插件自带的 `policy.Policy` 与 `hook.Hook`**，以及每次 `Agent.Run` 的独立运行态隔离。
@@ -34,7 +34,7 @@ Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`to
 
 - **Plugin 优先的高级特性抽象**：借鉴 LobeHub 插件分层思想，提供轻量、Go 惯用的 `plugin/` 包；高级能力统一封装为 `plugin.Plugin`，通过 `blades.WithPlugins(...)` 装配。
 - **彻底解耦根包与 `skills/`**：根包运行循环与上下文构建器只依赖 `plugin/` 抽象，不再包含任何 `skills` 专属字段或分支；保留 `blades.WithSkills(...)` 作为 `WithPlugins(skills.NewPlugin(...))` 的便捷语法糖。
-- **内建 LobeHub 风格按需工具激活插件（`plugin/activator`）**：支持 `<available_tools>` 目录注入、`activate_tools` 按需激活、基于消息历史的确定性状态恢复、未激活调用的 `tools.ErrResolveFeedback` 引导，以及 `model.ToolAnchors` 零前缀失效内联注入。
+- **内建 LobeHub 风格按需插件激活器（`plugin/activator`）**：直接接收 `[]plugin.Plugin`，支持 `<available_plugins>` 目录注入、`activate_plugins` 按需激活、基于消息历史的确定性状态恢复、未激活调用的 `tools.ErrResolveFeedback` 引导，以及 `model.ToolAnchors` 零前缀失效内联注入。
 - **声明式 Tool-Wave 车道调度（`Ordered` / `SerializeBy`）**：在 `tools/` 与运行循环中支持同批次顺序执行车道与按参数值互斥车道，且不污染发往模型的 `tools.ToolSpec` JSON Schema。
 
 ## 方案设计
@@ -49,7 +49,7 @@ Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`to
 flowchart TD
     subgraph Plugins["Capability Plugins"]
         SK["skills.Plugin (SKILL.md progressive disclosure)"]
-        AC["activator.Plugin (LobeHub-style activate_tools)"]
+        AC["activator.Plugin (on-demand activate_plugins)"]
         CU["Custom Domain Plugins (plugin.New / plugin.Base)"]
     end
 
@@ -112,6 +112,7 @@ type Runner interface {
 }
 
 // AgentOS 扩展能力（按需实现）
+type DisplayNamer     interface { DisplayName() string }
 type Describer        interface { Description() string }
 type PromptProvider   interface { Prompt() prompt.Builder }
 type ContextProvider  interface { ContextInjector() ContextInjector }
@@ -144,7 +145,7 @@ type TurnPlanner interface {
 为降低自定义插件编写成本，`plugin/` 同时提供：
 
 - **`plugin.Base`**：可嵌入的基础结构体（提供 `Name()` 与 `SetName(name)`），所有内建/嵌入式插件统一提供 `DefaultPluginName` 与 `WithName(name)` 选项，允许在同一 Agent 上挂载多个命名实例。
-- **`plugin.New(name, opts...)`**：函数式构造器（`WithInstruction`、`WithPrompt`、`WithTools`、`WithResolver`、`WithPolicy`、`WithHook`、`WithTurnPlanner`、`WithValidator`），数行代码即可把一组工具、提示词、策略与生命周期钩子封装为独立插件。
+- **`plugin.New(name, opts...)`**：函数式构造器（`WithDisplayName`、`WithDescription`、`WithInstruction`、`WithPrompt`、`WithContextInjector`、`WithTools`、`WithResolver`、`WithPolicy`、`WithHook`、`WithTurnPlanner`、`WithValidator`），数行代码即可把一组工具、提示词、策略与生命周期钩子封装为独立插件。
 - **`plugin.ChainResolvers(resolvers...)`**：组合多个 `tools.Resolver`（保留 `tools.DynamicResolver` 能力；当某个 Resolver 返回 `tools.ErrResolveFeedback` 时，仅在后续 Resolver 均未命中该工具时才将引导错误返回给模型）。
 
 #### 2. Tool-Wave 车道调度（`tools.Schedule`）
@@ -192,7 +193,7 @@ func SerializeBy(t Tool, arg string) Tool
 1. 调用实现 `plugin.Runner` 的插件生成本次 Run 独立的插件实例切片。
 2. 汇总静态工具、组合 `Resolver`、拼接 `Policy`（`policy.Chain(pluginPolicies..., agentPolicy)`）与 `Hook`（`[pluginHooks..., agentHooks...]`）。
 3. 每个 Turn 在 `contextBuilder` 中：
-   - 保持 Agent 基础 `promptBuilders` 在顶层，将所有活跃插件的 `Prompt()` / `Description()` 统一封装进单个 LobeHub 风格的 `<tools description="The tools you can use below"><tool name="..."><tool.instructions>...</tool.instructions></tool></tools>` XML 块，经 `\n\n` 扁平拼接成单条稳定 `Request.System`。
+   - 保持 Agent 基础 `promptBuilders` 在顶层，将所有活跃插件的 `Prompt()` / `Description()` 统一封装进单个 `<plugins description="The plugins you can use below"><plugin name="..."><plugin.instructions>...</plugin.instructions></plugin></plugins>` XML 块，经 `\n\n` 扁平拼接成单条稳定 `Request.System`（明确区分插件级 `plugin` 与模型调用级 `tools.Tool`）。
    - 将所有实现 `ContextProvider` 的插件消息注入器（对标 LobeHub `@lobechat/context-engine` 按缓存生命周期划分的四大槽位构造器：`FirstUserPrompt`、`EveryUserPrompt`、`LastUserPrompt`、`TailUserPrompt`）应用到请求消息视图副本（不修改 `Session` 持久化消息，且不污染跨会话共享的 `Request.System` 缓存前缀）。
    - **压缩前**：在执行 `ContextInjector` 后的请求消息视图上运行 `TurnPlanner.PlanTurn` 并计算真实 token 预算，判断是否触发 `Compactor.Compact`（`Compactor` 仍作用在原始 `Session` 消息快照上，避免重复注入）。
    - **压缩后**：在压缩后的消息视图上重新执行 `ContextInjector` 并运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
@@ -205,18 +206,18 @@ func SerializeBy(t Tool, arg string) Tool
 - 实现 `Plugin`（默认 `Name() == "skills"`）、`Validator`、`Merger`、`Runner`、`PromptProvider`、`ToolProvider`、`TurnPlanner`。
 - 根包 `agent.go`、`context_builder.go`、`agent_loop.go`、`fork.go` 移除所有 `skills` 字段与导入；`option.go` 中的 `blades.WithSkills(skillList...)` 简化为 `WithPlugins(skills.NewPlugin(skillList))`。
 
-#### 5. `plugin/activator`（LobeHub 风格按需工具激活插件）
+#### 5. `plugin/activator`（按需插件激活器）
 
-新增 `github.com/go-kratos/blades/plugin/activator`，将大批量工具、MCP 工具集或其他重型插件转为按需披露：
+新增 `github.com/go-kratos/blades/plugin/activator`，将重型插件、MCP 连接器或独立工具按需披露，直接复用 `plugin.Plugin` 而不引入平行的包装结构体：
 
-- **`activator.Entry`**：描述一个可按需激活的单元（`ID`、`Name`、`Description`、`Instructions`、`Tools []tools.Tool`），并提供便捷构造器 `activator.FromTools(ts...)` 与 `activator.EntryFromPlugin(p, desc)`。
+- **直接接收 `[]plugin.Plugin`**：`activator.New(plugins []plugin.Plugin, opts ...Option)`（及单工具便捷转换器 `activator.PluginFromTool(t)` / `activator.PluginsFromTools(ts...)`），读取每个目标插件的 `Name()`、`DisplayName()`、`Description()`、`Prompt()`、`Tools()`、`Policy()`、`Hook()` 与 `Runner`。
 - **固定前缀友好设计**：
-  - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_tools"`），可在同一 Agent 上并存多个独立激活器实例。
-  - `Prompt()` 仅向 `<tools>` 系统块注入静态的激活指引，`ContextInjector()` 通过 `plugin.FirstUserText` 将 `<available_tools>` XML 目录注入首条用户消息副本，运行期绝不改写 `Request.System`。
-  - 始终暴露激活引导工具（参数 `identifiers []string`、`reason string`），支持按精确 Entry ID、大小写不敏感名称或唯一子工具函数名解析目标 Entry，在 `ToolResult` 中返回激活确认与 Entry 的 `Instructions`。
+  - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义激活器插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_plugins"`），可在同一 Agent 上并存多个独立激活器实例。
+  - `Prompt()` 仅向 `<plugins>` 系统块注入静态的激活指引，`ContextInjector()` 通过 `plugin.FirstUserText` 将 `<available_plugins>` XML 目录注入首条用户消息副本，运行期绝不改写 `Request.System`。
+  - 始终暴露激活引导工具（参数 `identifiers []string`、`reason string`），支持按精确插件 `Name()`、忽略大小写的 `Name()` / 唯一 `DisplayName()` 或唯一子工具函数名解析目标插件，在 `ToolResult` 中返回激活确认与插件 `Prompt()` 指令。
 - **基于消息历史的状态推导与内联锚定**：
-  - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_tools` `ToolResult`：未激活 Entry 的工具从 `Request.Tools` 中隐藏；已激活 Entry 的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
-  - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用候选池中的工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_tools` 激活对应 `ID`。
+  - `PlanTurn` 扫描当前可见 `Messages` 中成功的 `activate_plugins` `ToolResult`：未激活插件的工具从 `Request.Tools` 中隐藏；已激活插件的工具放行并生成指向首次激活 `ToolResult.ID` 的 `model.ToolAnchor`。
+  - 包装当前 turn 的 `tools.Resolver`：当模型在未激活（或同一并行波次）直接调用未激活插件的工具时，返回 `&tools.ErrResolveFeedback` 明确提示先调用 `activate_plugins` 激活对应插件。
 
 #### 6. Feature Gate 控制的插件工具命名空间（`FeatureToolNamespace`）
 
@@ -235,21 +236,21 @@ agent, err := blades.NewAgent(
 开启 `ToolNamespace=true` 时，对标 LobeHub `ToolNameResolver` 执行双向转换与容错修复：
 
 - **出站名称编码（`plugin.MangleToolName` / `plugin.MangleTool`）**：
-  - 插件工具统一编码为 `<plugin>____<tool>`（如 `skills____load_skill`、`activator____activate_tools`；`activator.Entry` 子工具按 `Entry.ID` 编码为 `<entryID>____<tool>`）；直接通过 `blades.WithTools` 注册的根级工具保持原名不变。
+  - 插件工具统一编码为 `<plugin>____<tool>`（如 `skills____load_skill`、`activator____activate_plugins`；被 `activator` 托管的目标插件子工具按目标 `Plugin.Name()` 编码为 `<targetPlugin>____<tool>`）；直接通过 `blades.WithTools` 注册的根级工具保持原名不变。
   - 若分段包含 `[^A-Za-z0-9_-]` 字符（如点号、斜杠、非 ASCII 字符），通过 `plugin.NormalizeToolNameComponent` / `plugin.HashToolNameComponent` 自动哈希为 `MD5HASH_<12-hex>` 以满足严格模型的函数名校验。
   - 当总长度达到阈值（默认 `64`，可通过 `WithToolNameMaxLength(0)` 或 `plugin.MangleToolNameWithMaxLen` 关闭长度压缩）时，依次对工具名分段与插件名分段执行 `MD5HASH_<12-hex>` 压缩。
   - 插件自有的 `Policy()` 自动解包自身 `NamespacedTool`，插件内部仍可按局部工具名编写策略规则；`skills` 的 `allowed-tools` 同时兼容局部原名与编码名匹配。
 - **入站反向解析、容错修复与第三方公开函数（`plugin.UnmangleToolName` / `plugin.SplitToolName` / `plugin.ResolveToolCall` / `plugin.WrapRepairResolver` / `plugin.SquashToolName`）**：
   - **精确命中与哈希反查**：`ResolverProvider` 与 `plugin.UnmangleToolName` 自动拆分 `____` 并支持将 `MD5HASH_` 分段反查回原始 `(Plugin, Tool)` 或 `tools.Tool`。
-  - **裸名回退（Bare-Name Fallback）**：若模型省略前缀直接输出裸工具名（如 `activate_tools`），在当前 turn 已披露工具集中唯一匹配 `OriginalName` 时自动命中；若同时命中多个活跃插件的同名工具（如 `github____search` 与 `notion____search`），返回 `tools.ErrResolveFeedback` 提示模型改用完整工具名。
+  - **裸名回退（Bare-Name Fallback）**：若模型省略前缀直接输出裸工具名（如 `activate_plugins`），在当前 turn 已披露工具集中唯一匹配 `OriginalName` 时自动命中；若同时命中多个活跃插件的同名工具（如 `github____search` 与 `notion____search`），返回 `tools.ErrResolveFeedback` 提示模型改用完整工具名。
   - **分隔符纠错（Squashed Repair）**：若模型将 `____` 误写为 `~~__` 等变体，归一化比较字母数字序列并在当前 turn 披露工具集中唯一命中时自动修复。
 
 ## 致谢
 
 特别感谢 [LobeHub](https://github.com/lobehub/lobe-chat) 团队在 Agent 插件分层与 Prompt Cache 工程实践上的开源探索。Blades 插件系统的多项核心设计直接受益于 LobeHub 代码库中的架构思路：
 
-- **插件分层与系统提示词组织**（`@lobechat/builtin-tools`、`@lobechat/prompts`）：将高级 Agent 能力封装为自包含插件，并统一收敛到单条 `<tools><tool name="...">...</tool></tools>` 系统块中以维持稳定的缓存前缀。
+- **插件分层与系统提示词组织**（`@lobechat/builtin-tools`、`@lobechat/prompts`）：启发我们将高级 Agent 能力封装为自包含插件，并在 Blades 中收敛为语义清晰的 `<plugins><plugin name="...">...</plugin></plugins>` 系统块以维持稳定的缓存前缀。
 - **按缓存生命周期划分的上下文注入器**（`@lobechat/context-engine`）：参考 `BaseFirstUserContentProvider`、`BaseEveryUserContentProvider`、`BaseLastUserContentProvider` 与 `BaseVirtualLastUserContentProvider` 的分层方式，在 `plugin/` 中抽象出 `ContextInjector` 及四档槽位构造器，使会话级动态目录与高频步级状态不再污染跨会话的 `Request.System`。
 - **插件工具命名空间编码与容错反解**（`@lobechat/context-engine` `ToolNameResolver`）：通过 `<plugin>____<tool>` 命名空间隔离、`MD5HASH_` 非法字符与超长名称压缩，以及裸名回退和分隔符损坏修复，解决多插件同名工具冲突与模型拼写漂移问题。
-- **按需工具激活与内联锚定协同**（`@lobechat/builtin-tool-activator`）：通过首条用户消息承载 `<available_tools>` 目录、配合 `activate_tools` 与历史锚点内联注入，在扩展大规模工具集的同时保持已有上下文的 Prompt Cache 命中。
+- **按需激活与内联锚定协同**（`@lobechat/builtin-tool-activator`）：启发我们通过首条用户消息承载 `<available_plugins>` 目录、配合 `activate_plugins` 与历史锚点内联注入，在按需扩展大规模插件及其工具集的同时保持已有上下文的 Prompt Cache 命中。
 - **Tool-Wave 车道调度**（`ordered` 与 `serializeBy`）：在不向模型暴露额外 Schema 字段的前提下，为单次并行工具调用波次提供顺序车道与同资源互斥车道控制。

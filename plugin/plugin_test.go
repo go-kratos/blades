@@ -124,12 +124,12 @@ func TestDeclarativePluginAndComposition(t *testing.T) {
 
 	xmlSystem, err := plugin.FormatSystemPromptXML(context.Background(), []plugin.Plugin{p, descOnly})
 	require.NoError(t, err)
-	assert.Equal(t, `<tools description="The tools you can use below">
-<tool name="fs">
-<tool.instructions>Use workspace-relative paths.</tool.instructions>
-</tool>
-<tool name="linear">Linear connector with 8 tools</tool>
-</tools>`, xmlSystem)
+	assert.Equal(t, `<plugins description="The plugins you can use below">
+<plugin name="fs">
+<plugin.instructions>Use workspace-relative paths.</plugin.instructions>
+</plugin>
+<plugin name="linear">Linear connector with 8 tools</plugin>
+</plugins>`, xmlSystem)
 
 	injected, err := plugin.InjectContext(context.Background(), []plugin.Plugin{p, descOnly}, []*model.Message{
 		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "Fix bug"}}},

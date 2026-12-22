@@ -29,7 +29,7 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 		name: "github_list_prs",
 		fn: func(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
 			ghCalls.Add(1)
-			return tools.TextResult("[#268] inline tool anchoring"), nil
+			return tools.TextResult("[#269] inline tool anchoring"), nil
 		},
 	}
 	slackPost := functionalTool{
@@ -41,27 +41,27 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	}
 	baselinePing := &countedSkillTool{name: "ping"}
 
-	actPlugin := activator.NewPlugin([]activator.Entry{
-		{
-			ID:           "github",
-			Name:         "GitHub",
-			Description:  "GitHub repository, PR, and issue operations",
-			Instructions: "Always target go-kratos/blades unless told otherwise.",
-			Tools:        []tools.Tool{ghListPRs},
-		},
-		{
-			ID:          "slack",
-			Name:        "Slack",
-			Description: "Post notifications to Slack channels",
-			Tools:       []tools.Tool{slackPost},
-		},
+	actPlugin := activator.NewPlugin([]plugin.Plugin{
+		plugin.New(
+			"github",
+			plugin.WithDisplayName("GitHub"),
+			plugin.WithDescription("GitHub repository, PR, and issue operations"),
+			plugin.WithInstruction("Always target go-kratos/blades unless told otherwise."),
+			plugin.WithTools(ghListPRs),
+		),
+		plugin.New(
+			"slack",
+			plugin.WithDisplayName("Slack"),
+			plugin.WithDescription("Post notifications to Slack channels"),
+			plugin.WithTools(slackPost),
+		),
 	})
 
 	provider := dummyprovider.New(
 		dummyprovider.ToolUseResponse("early_1", "github_list_prs", json.RawMessage(`{}`)),
-		dummyprovider.ToolUseResponse("act_1", activator.ToolActivateToolsName, json.RawMessage(`{"identifiers":["github"],"reason":"List open PRs"}`)),
+		dummyprovider.ToolUseResponse("act_1", activator.ToolActivatePluginsName, json.RawMessage(`{"identifiers":["github"],"reason":"List open PRs"}`)),
 		dummyprovider.ToolUseResponse("gh_1", "github_list_prs", json.RawMessage(`{}`)),
-		dummyprovider.TextResponse("Open PR: #268."),
+		dummyprovider.TextResponse("Open PR: #269."),
 	)
 	capture := &skillRequestCapture{}
 	agent, err := blades.NewAgent(
@@ -79,34 +79,34 @@ func TestAgentActivatorOnDemandFlowAndInlineAnchors(t *testing.T) {
 	earlyEnd, found := findToolEnd(outputs, "early_1")
 	require.True(t, found)
 	assert.True(t, earlyEnd.IsError)
-	assert.Contains(t, textFromParts(earlyEnd.Parts), `call activate_tools with identifier "github" first`)
+	assert.Contains(t, textFromParts(earlyEnd.Parts), `call activate_plugins with identifier "github" first`)
 	assert.Equal(t, int32(1), ghCalls.Load())
 	assert.Zero(t, slackCalls.Load())
 
 	reqs := capture.Requests()
 	require.Len(t, reqs, 4)
 
-	assert.Contains(t, reqs[0].System, `<tools description="The tools you can use below">`)
-	assert.Contains(t, reqs[0].System, `<tool name="activator">`)
-	assert.Contains(t, reqs[0].System, `<tool.instructions>`)
-	assert.NotContains(t, reqs[0].System, `<available_tools description=`)
+	assert.Contains(t, reqs[0].System, `<plugins description="The plugins you can use below">`)
+	assert.Contains(t, reqs[0].System, `<plugin name="activator">`)
+	assert.Contains(t, reqs[0].System, `<plugin.instructions>`)
+	assert.NotContains(t, reqs[0].System, `<available_plugins description=`)
 	assert.Equal(t, reqs[0].System, reqs[1].System)
 	assert.Equal(t, reqs[1].System, reqs[2].System)
 	assert.Equal(t, reqs[2].System, reqs[3].System)
 
 	firstUser0 := textFromParts(reqs[0].Messages[0].Parts)
-	assert.Contains(t, firstUser0, `<available_tools description="These tools are available on demand`)
-	assert.Contains(t, firstUser0, "</available_tools>\n\nList open PRs")
+	assert.Contains(t, firstUser0, `<available_plugins description="These plugins are available on demand`)
+	assert.Contains(t, firstUser0, "</available_plugins>\n\nList open PRs")
 	assert.Equal(t, firstUser0, textFromParts(reqs[1].Messages[0].Parts))
 	assert.Equal(t, firstUser0, textFromParts(reqs[2].Messages[0].Parts))
 	assert.Equal(t, firstUser0, textFromParts(reqs[3].Messages[0].Parts))
 
-	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(reqs[0].Tools))
-	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(reqs[1].Tools))
+	assert.Equal(t, []string{"ping", activator.ToolActivatePluginsName}, toolNames(reqs[0].Tools))
+	assert.Equal(t, []string{"ping", activator.ToolActivatePluginsName}, toolNames(reqs[1].Tools))
 
-	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName, "github_list_prs"}, toolNames(reqs[2].Tools))
+	assert.Equal(t, []string{"ping", activator.ToolActivatePluginsName, "github_list_prs"}, toolNames(reqs[2].Tools))
 	baseline2, byMsg2, _ := model.ResolveToolAnchors(reqs[2])
-	assert.Equal(t, []string{"ping", activator.ToolActivateToolsName}, toolNames(baseline2))
+	assert.Equal(t, []string{"ping", activator.ToolActivatePluginsName}, toolNames(baseline2))
 	require.Len(t, byMsg2, 1)
 }
 
@@ -119,6 +119,7 @@ func TestAgentActivatorRejectsSameWaveCallAndWrapsWholePlugin(t *testing.T) {
 	)
 	wrappedPlugin := plugin.New(
 		"workspace-fs",
+		plugin.WithDescription("Workspace file read/write tools"),
 		plugin.WithInstruction("Stay inside workspace root."),
 		plugin.WithTools(
 			tools.SerializeBy(functionalTool{
@@ -145,13 +146,11 @@ func TestAgentActivatorRejectsSameWaveCallAndWrapsWholePlugin(t *testing.T) {
 		plugin.WithHook(&afterToolFlagHook{ran: &hookSawEnd}),
 	)
 
-	actPlugin := activator.NewPlugin([]activator.Entry{
-		activator.EntryFromPlugin(wrappedPlugin, "Workspace file read/write tools"),
-	})
+	actPlugin := activator.NewPlugin([]plugin.Plugin{wrappedPlugin})
 
 	provider := dummyprovider.New(
 		dummyprovider.AssistantResponse([]content.Part{
-			dummyprovider.ToolUse("act_1", activator.ToolActivateToolsName, json.RawMessage(`{"identifiers":["workspace-fs"],"reason":"edit files"}`)),
+			dummyprovider.ToolUse("act_1", activator.ToolActivatePluginsName, json.RawMessage(`{"identifiers":["workspace-fs"],"reason":"edit files"}`)),
 			dummyprovider.ToolUse("same_wave_write", "fs_write", json.RawMessage(`{"path":"a.txt"}`)),
 		}, dummyprovider.WithStopReason(model.StopToolUse)),
 		dummyprovider.AssistantResponse([]content.Part{
@@ -174,7 +173,7 @@ func TestAgentActivatorRejectsSameWaveCallAndWrapsWholePlugin(t *testing.T) {
 	sameWaveEnd, ok := findToolEnd(outputs, "same_wave_write")
 	require.True(t, ok)
 	assert.True(t, sameWaveEnd.IsError)
-	assert.Contains(t, textFromParts(sameWaveEnd.Parts), "not active yet")
+	assert.Contains(t, textFromParts(sameWaveEnd.Parts), "inactive plugin")
 
 	nextWriteEnd, ok := findToolEnd(outputs, "next_wave_write")
 	require.True(t, ok)
@@ -205,12 +204,12 @@ func TestAgentSkillsAndActivatorComposeAndRespectCompaction(t *testing.T) {
 	sqlExplain := &countedSkillTool{name: "sql_explain"}
 	ghComment := &countedSkillTool{name: "gh_comment_pr"}
 
-	actPlugin := activator.NewPlugin([]activator.Entry{
-		{
-			ID:          "github",
-			Description: "Comment on GitHub PRs",
-			Tools:       []tools.Tool{ghComment},
-		},
+	actPlugin := activator.NewPlugin([]plugin.Plugin{
+		plugin.New(
+			"github",
+			plugin.WithDescription("Comment on GitHub PRs"),
+			plugin.WithTools(ghComment),
+		),
 	})
 
 	oldActJSON := `{"activated":[{"id":"github","name":"github","tools":["gh_comment_pr"]}]}`
@@ -218,10 +217,10 @@ func TestAgentSkillsAndActivatorComposeAndRespectCompaction(t *testing.T) {
 
 	sess := session.NewSession(session.WithMessages(
 		&model.Message{Role: model.RoleAssistant, Parts: []content.Part{
-			content.ToolUse{ID: "act_old", Name: activator.ToolActivateToolsName, Input: json.RawMessage(`{"identifiers":["github"],"reason":"old"}`)},
+			content.ToolUse{ID: "act_old", Name: activator.ToolActivatePluginsName, Input: json.RawMessage(`{"identifiers":["github"],"reason":"old"}`)},
 		}},
 		&model.Message{Role: model.RoleTool, Parts: []content.Part{
-			content.ToolResult{ID: "act_old", Name: activator.ToolActivateToolsName, Parts: []content.Part{content.Text{Text: oldActJSON}}},
+			content.ToolResult{ID: "act_old", Name: activator.ToolActivatePluginsName, Parts: []content.Part{content.Text{Text: oldActJSON}}},
 		}},
 		&model.Message{Role: model.RoleAssistant, Parts: []content.Part{
 			content.ToolUse{ID: "skill_keep", Name: skills.ToolLoadSkillName, Input: json.RawMessage(`{"name":"sql-review"}`)},

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/policy"
@@ -20,6 +21,7 @@ func (passthroughTurnPlanner) PlanTurn(_ context.Context, turn TurnContext) (Tur
 
 type declarativePlugin struct {
 	Base
+	displayName      string
 	description      string
 	prompts          []prompt.Section
 	contextInjectors []ContextInjector
@@ -42,6 +44,12 @@ func New(name string, opts ...Option) Plugin {
 		opt(p)
 	}
 	return p
+}
+
+func WithDisplayName(displayName string) Option {
+	return func(p *declarativePlugin) {
+		p.displayName = strings.TrimSpace(displayName)
+	}
 }
 
 func WithDescription(description string) Option {
@@ -132,6 +140,13 @@ func WithToolNameMaxLength(maxLen int) Option {
 }
 
 func (p *declarativePlugin) ToolNameMaxLength() int { return p.toolNameMaxLen }
+
+func (p *declarativePlugin) DisplayName() string {
+	if p.displayName != "" {
+		return p.displayName
+	}
+	return p.Name()
+}
 
 func (p *declarativePlugin) Description() string { return p.description }
 

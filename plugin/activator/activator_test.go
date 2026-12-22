@@ -31,26 +31,26 @@ func (t dummyTool) Handle(_ context.Context, _ json.RawMessage) (*tools.Result, 
 func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	t.Parallel()
 
-	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{}}).Validate(), "entry ID must not be empty")
-	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithName("  ")).Validate(), "plugin name must not be empty")
-	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "gh", Tools: []tools.Tool{dummyTool{name: "gh_1"}}}}, activator.WithToolName("")).Validate(), "tool name must not be empty")
-	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{{ID: "empty"}}).Validate(), "must declare at least one tool")
-	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{
-		{ID: "Foo", Tools: []tools.Tool{dummyTool{name: "foo_1"}}},
-		{ID: "foo", Tools: []tools.Tool{dummyTool{name: "foo_2"}}},
-	}).Validate(), `duplicate entry ID "foo" (conflicts with "Foo")`)
-	assert.ErrorContains(t, activator.NewPlugin([]activator.Entry{
-		{ID: "a", Tools: []tools.Tool{dummyTool{name: "shared"}}},
-		{ID: "b", Tools: []tools.Tool{dummyTool{name: "shared"}}},
+	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("")}).Validate(), "target plugin name must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("gh", plugin.WithTools(dummyTool{name: "gh_1"}))}, activator.WithName("  ")).Validate(), "plugin name must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("gh", plugin.WithTools(dummyTool{name: "gh_1"}))}, activator.WithToolName("")).Validate(), "tool name must not be empty")
+	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{plugin.New("empty")}).Validate(), "must declare at least one tool")
+	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{
+		plugin.New("Foo", plugin.WithTools(dummyTool{name: "foo_1"})),
+		plugin.New("foo", plugin.WithTools(dummyTool{name: "foo_2"})),
+	}).Validate(), `duplicate plugin "foo" (conflicts with "Foo")`)
+	assert.ErrorContains(t, activator.NewPlugin([]plugin.Plugin{
+		plugin.New("a", plugin.WithTools(dummyTool{name: "shared"})),
+		plugin.New("b", plugin.WithTools(dummyTool{name: "shared"})),
 	}).Validate(), `claimed by both "a" and "b"`)
 
-	p := activator.NewPlugin([]activator.Entry{
-		{
-			ID:          "github",
-			Name:        "GitHub <Cloud>",
-			Description: `User's "PRs" & Issues`,
-			Tools:       []tools.Tool{dummyTool{name: "gh_pr_list"}},
-		},
+	p := activator.NewPlugin([]plugin.Plugin{
+		plugin.New(
+			"github",
+			plugin.WithDisplayName("GitHub <Cloud>"),
+			plugin.WithDescription(`User's "PRs" & Issues`),
+			plugin.WithTools(dummyTool{name: "gh_pr_list"}),
+		),
 	})
 	require.NoError(t, p.Validate())
 
@@ -58,16 +58,16 @@ func TestActivatorValidationAndXMLCatalog(t *testing.T) {
 	require.NoError(t, err)
 	sysText, err := prompt.JoinText(sysParts)
 	require.NoError(t, err)
-	assert.Contains(t, sysText, "Use activate_tools to enable relevant toolkits")
-	assert.NotContains(t, sysText, `<available_tools description=`)
+	assert.Contains(t, sysText, "Use activate_plugins to enable relevant plugins")
+	assert.NotContains(t, sysText, `<available_plugins description=`)
 
 	injected, err := p.ContextInjector().InjectContext(context.Background(), []*model.Message{
 		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
 	})
 	require.NoError(t, err)
 	userText := injected[0].Parts[0].(content.Text).Text
-	assert.Contains(t, userText, `<available_tools`)
-	assert.Contains(t, userText, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</tool>`)
+	assert.Contains(t, userText, `<available_plugins`)
+	assert.Contains(t, userText, `identifier="github" name="GitHub &lt;Cloud&gt;">User's "PRs" &amp; Issues</plugin>`)
 	assert.NotContains(t, userText, "&#39;")
 	assert.NotContains(t, userText, "&#34;")
 }
@@ -79,20 +79,20 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 	linearCreate := dummyTool{name: "linear_issue_create", desc: "Create issue"}
 
 	p := activator.New(
-		[]activator.Entry{
-			{
-				ID:           "github",
-				Name:         "GitHub",
-				Description:  "GitHub connector",
-				Instructions: "Always pass owner/repo.",
-				Tools:        []tools.Tool{ghList},
-			},
-			{
-				ID:          "linear",
-				Name:        "Linear",
-				Description: "Linear connector",
-				Tools:       []tools.Tool{linearCreate},
-			},
+		[]plugin.Plugin{
+			plugin.New(
+				"github",
+				plugin.WithDisplayName("GitHub"),
+				plugin.WithDescription("GitHub connector"),
+				plugin.WithInstruction("Always pass owner/repo."),
+				plugin.WithTools(ghList),
+			),
+			plugin.New(
+				"linear",
+				plugin.WithDisplayName("Linear"),
+				plugin.WithDescription("Linear connector"),
+				plugin.WithTools(linearCreate),
+			),
 		},
 		activator.WithAnchorInstructions(true),
 	)
@@ -102,13 +102,13 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 	plan0, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: initialTools})
 	require.NoError(t, err)
 	require.Len(t, plan0.Tools, 1)
-	assert.Equal(t, activator.ToolActivateToolsName, plan0.Tools[0].Spec().Name)
+	assert.Equal(t, activator.ToolActivatePluginsName, plan0.Tools[0].Spec().Name)
 
 	resolved, err := plan0.Resolver.Resolve(context.Background(), "gh_pr_list")
 	assert.Nil(t, resolved)
 	fb, ok := tools.IsResolveFeedback(err)
 	require.True(t, ok)
-	assert.Contains(t, fb.Message, `call activate_tools with identifier "github" first`)
+	assert.Contains(t, fb.Message, `call activate_plugins with identifier "github" first`)
 
 	res, err := plan0.Tools[0].Handle(
 		context.Background(),
@@ -118,10 +118,10 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 
 	msgs := []*model.Message{
 		{Role: model.RoleAssistant, Parts: []content.Part{
-			content.ToolUse{ID: "act_1", Name: activator.ToolActivateToolsName, Input: json.RawMessage(`{"identifiers":["GITHUB","linear_issue_create"],"reason":"test"}`)},
+			content.ToolUse{ID: "act_1", Name: activator.ToolActivatePluginsName, Input: json.RawMessage(`{"identifiers":["GITHUB","linear_issue_create"],"reason":"test"}`)},
 		}},
 		{Role: model.RoleTool, Parts: []content.Part{
-			content.ToolResult{ID: "act_1", Name: activator.ToolActivateToolsName, Parts: res.Parts},
+			content.ToolResult{ID: "act_1", Name: activator.ToolActivatePluginsName, Parts: res.Parts},
 		}},
 	}
 
@@ -144,15 +144,15 @@ func TestActivatorSmartResolutionAndTurnPlan(t *testing.T) {
 	assert.Contains(t, res2.Parts[0].(content.Text).Text, `"already_active":["github"]`)
 }
 
-func TestActivatorFromToolsAndMerge(t *testing.T) {
+func TestActivatorPluginsFromToolsAndMerge(t *testing.T) {
 	t.Parallel()
 
 	const compileTimeCheck = activator.DefaultSystemInstruction
 	assert.NotEmpty(t, compileTimeCheck)
 
-	p1 := activator.NewPlugin(activator.FromTools(dummyTool{name: "t1", desc: "Tool 1"}))
+	p1 := activator.NewPlugin(activator.PluginsFromTools(dummyTool{name: "t1", desc: "Tool 1"}))
 	p2 := activator.NewPlugin(
-		activator.FromTools(dummyTool{name: "t2", desc: "Tool 2"}),
+		activator.PluginsFromTools(dummyTool{name: "t2", desc: "Tool 2"}),
 		activator.WithSystemInstruction("Custom merged activator prompt."),
 		activator.WithAnchorInstructions(true),
 	)
@@ -169,7 +169,7 @@ func TestActivatorFromToolsAndMerge(t *testing.T) {
 	assert.Equal(t, "Custom merged activator prompt.", promptText)
 
 	pConflict := activator.NewPlugin(
-		activator.FromTools(dummyTool{name: "t3", desc: "Tool 3"}),
+		activator.PluginsFromTools(dummyTool{name: "t3", desc: "Tool 3"}),
 		activator.WithSystemInstruction("Different custom prompt."),
 	)
 	_, err = mp.Merge(pConflict)
@@ -180,62 +180,50 @@ func TestActivatorCustomPluginAndToolNames(t *testing.T) {
 	t.Parallel()
 
 	p := activator.New(
-		[]activator.Entry{
-			{
-				ID:          "mcp-github",
-				Description: "GitHub MCP connector",
-				Tools:       []tools.Tool{dummyTool{name: "gh_search"}},
-			},
+		[]plugin.Plugin{
+			plugin.New(
+				"mcp-github",
+				plugin.WithDescription("GitHub MCP connector"),
+				plugin.WithTools(dummyTool{name: "gh_search"}),
+			),
 		},
 		activator.WithName("mcp-activator"),
-		activator.WithToolName("activateTools"),
+		activator.WithToolName("activatePlugins"),
 	)
 	require.NoError(t, p.Validate())
 	assert.Equal(t, "mcp-activator", p.Name())
-	assert.Equal(t, "activateTools", p.ToolName())
+	assert.Equal(t, "activatePlugins", p.ToolName())
 
 	sysParts, err := p.Prompt().Build(context.Background())
 	require.NoError(t, err)
 	sysText, err := prompt.JoinText(sysParts)
 	require.NoError(t, err)
-	assert.Contains(t, sysText, "Use activateTools to enable relevant toolkits")
+	assert.Contains(t, sysText, "Use activatePlugins to enable relevant plugins")
 
 	injected, err := p.ContextInjector().InjectContext(context.Background(), []*model.Message{
 		{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
 	})
 	require.NoError(t, err)
-	assert.Contains(t, injected[0].Parts[0].(content.Text).Text, "Call activateTools to enable them when needed.")
+	assert.Contains(t, injected[0].Parts[0].(content.Text).Text, "Call activatePlugins to enable them when needed.")
 
 	plan, err := p.PlanTurn(context.Background(), plugin.TurnContext{Tools: p.Tools()})
 	require.NoError(t, err)
 	require.Len(t, plan.Tools, 1)
-	assert.Equal(t, "activateTools", plan.Tools[0].Spec().Name)
+	assert.Equal(t, "activatePlugins", plan.Tools[0].Spec().Name)
 
 	_, err = plan.Resolver.Resolve(context.Background(), "gh_search")
 	fb, ok := tools.IsResolveFeedback(err)
 	require.True(t, ok)
-	assert.Contains(t, fb.Message, `call activateTools with identifier "mcp-github" first`)
+	assert.Contains(t, fb.Message, `call activatePlugins with identifier "mcp-github" first`)
 }
 
 func TestActivatorAmbiguousDisplayNameDoesNotGuess(t *testing.T) {
 	t.Parallel()
 
-	p := activator.NewPlugin([]activator.Entry{
-		{
-			ID:    "gh-public",
-			Name:  "GitHub",
-			Tools: []tools.Tool{dummyTool{name: "gh_pub_list"}},
-		},
-		{
-			ID:    "gh-enterprise",
-			Name:  "github",
-			Tools: []tools.Tool{dummyTool{name: "gh_ent_list"}},
-		},
-		{
-			ID:    "lin",
-			Name:  "Linear Cloud",
-			Tools: []tools.Tool{dummyTool{name: "lin_list"}},
-		},
+	p := activator.NewPlugin([]plugin.Plugin{
+		plugin.New("gh-public", plugin.WithDisplayName("GitHub"), plugin.WithTools(dummyTool{name: "gh_pub_list"})),
+		plugin.New("gh-enterprise", plugin.WithDisplayName("github"), plugin.WithTools(dummyTool{name: "gh_ent_list"})),
+		plugin.New("lin", plugin.WithDisplayName("Linear Cloud"), plugin.WithTools(dummyTool{name: "lin_list"})),
 	})
 	require.NoError(t, p.Validate())
 
@@ -254,29 +242,29 @@ func TestActivatorAmbiguousDisplayNameDoesNotGuess(t *testing.T) {
 	assert.NotContains(t, text, `"id":"gh-enterprise"`)
 }
 
-func TestActivatorResumesWhenEntryToolListEvolves(t *testing.T) {
+func TestActivatorResumesWhenTargetToolListEvolves(t *testing.T) {
 	t.Parallel()
 
-	p := activator.NewPlugin([]activator.Entry{
-		{
-			ID:   "github",
-			Name: "GitHub",
-			Tools: []tools.Tool{
+	p := activator.NewPlugin([]plugin.Plugin{
+		plugin.New(
+			"github",
+			plugin.WithDisplayName("GitHub"),
+			plugin.WithTools(
 				dummyTool{name: "gh_pr_list"},
 				dummyTool{name: "gh_pr_merge"},
-			},
-		},
+			),
+		),
 	})
 	require.NoError(t, p.Validate())
 
 	carriedHistory := []*model.Message{
 		{Role: model.RoleAssistant, Parts: []content.Part{
-			content.ToolUse{ID: "act_old", Name: activator.ToolActivateToolsName, Input: json.RawMessage(`{"identifiers":["github"],"reason":"resume"}`)},
+			content.ToolUse{ID: "act_old", Name: activator.ToolActivatePluginsName, Input: json.RawMessage(`{"identifiers":["github"],"reason":"resume"}`)},
 		}},
 		{Role: model.RoleTool, Parts: []content.Part{
 			content.ToolResult{
 				ID:   "act_old",
-				Name: activator.ToolActivateToolsName,
+				Name: activator.ToolActivatePluginsName,
 				Parts: []content.Part{
 					content.Text{Text: `{"activated":[{"id":"github","name":"GitHub","tools":["gh_pr_list"]}]}`},
 				},
