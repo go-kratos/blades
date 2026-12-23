@@ -182,6 +182,10 @@ agent, err := blades.NewAgent("assistant",
 
 激活器将插件目录注入请求中首条用户消息的副本。激活 `reports` 后，`activate_plugins` 的结果会包含指令和 `"tools": []`，即使启用了内联工具也一样。激活 `files` 后，模型可从下一轮开始调用其工具。如果上下文压缩移除了激活结果，模型可以重新激活对应插件。调用权限由 `blades.WithPolicy` 控制。
 
+如需构建业务自定义的激活器，可将 [`activator.Engine`](./plugin/activator/engine.go) 嵌入自定义插件中并自行提供 `Prompt` 或 `ContextInjector`。使用宿主插件名调用 `activator.NewEngine(targets, activator.WithName(name))` 构造引擎，并在 `Compile`、`NewRun` 和 `Merge` 中将返回的引擎重新包装为同一宿主类型；提升出的 `Tools` 和 `PlanTurn` 方法可直接提供标准的激活工具与可见性规则。
+
+如需自定义激活工具 schema，可将 `engine.TargetTools()` 与自定义激活工具一同注册：在每轮规划时将 `state := engine.Restore(turn.Messages)` 绑定到该工具，并对同一快照调用 `state.Plan(ctx, turn.Tools, turn.Resolver)`；激活工具成功执行后，在所配置的激活工具名下返回 `state.Activate(ctx, identifiers)` 结果的 JSON 编码，下一轮即可从历史消息中恢复激活状态。
+
 特性开关默认关闭。通过 `blades.WithFeatures` 配置插件工具命名空间和会话缓存键。内联工具声明和缓存映射需在 [OpenAI](./contrib/openai/README.md) 或 [Anthropic](./contrib/anthropic/README.md) Provider 上单独设置。
 
 ## Skills

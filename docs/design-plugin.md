@@ -211,6 +211,8 @@ func SerializeBy(t Tool, arg string) Tool
 新增 `github.com/go-kratos/blades/plugin/activator`，将重型插件、MCP 连接器或独立工具按需披露，直接复用 `plugin.Plugin` 而不引入平行的包装结构体：
 
 - `activator.NewPlugin(plugins []plugin.Plugin, opts ...Option)` 和 `activator.New` 接收插件列表。可用 `activator.PluginFromTool(t)` 或 `activator.PluginsFromTools(ts...)` 将工具转成插件。
+- 高级用法可通过 `activator.NewEngine(targets, activator.WithName(name))` 构建自定义激活器。宿主插件嵌入 `*activator.Engine`，自行决定目录位置和提示词，在 `Compile`、`NewRun` 和 `Merge` 中将返回的引擎包装为同一宿主类型。引擎提供目标校验、工具、Hook、策略和每轮规划，默认激活器也使用同一实现。
+- 使用自定义激活工具时，可将 `Engine.TargetTools()` 与宿主工具一同注册。规划时通过 `Engine.Restore(turn.Messages)` 获取不可变快照，用 `State.Plan` 生成工具列表、Resolver 和锚点。工具调用 `State.Activate` 后，将 `activator.Result` 编码为 JSON 返回。成功结果随历史消息在下一轮生效。
 - 目标插件至少要提供非空白指令、静态工具或 Resolver 中的一项。仅提供目录描述的插件无法激活。纯指令插件可用 `plugin.WithInstruction` 或 `plugin.WithPrompt` 定义，激活结果包含指令和 `"tools": []`，不新增工具或锚点。激活器在激活时列举 Resolver 工具，之后每次规划都刷新已激活的 Resolver。目标插件的 Hook 从 Run 启动时就参与组合。
 - **固定前缀友好设计**：
   - 支持通过 `activator.WithName` 与 `activator.WithToolName` 自定义激活器插件标识（默认 `"activator"`）与激活工具名（默认 `"activate_plugins"`），可在同一 Agent 上并存多个独立激活器实例。

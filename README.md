@@ -183,6 +183,10 @@ agent, err := blades.NewAgent("assistant",
 
 The activator adds a catalog to the first user message in the request. Activating `reports` returns the instructions in the `activate_plugins` result with `"tools": []`, even with inline tools enabled. Activating `files` makes its tools callable on the next turn. If compaction removes an activation result, the model can activate that plugin again. Enforce permissions with `blades.WithPolicy`.
 
+For an application-specific activator, embed an [`activator.Engine`](./plugin/activator/engine.go) in a plugin with your own `Prompt` or `ContextInjector`. Construct it with `activator.NewEngine(targets, activator.WithName(name))` using the host plugin's name. Wrap the engines returned by `Compile`, `NewRun` and `Merge` in the same host type. The promoted `Tools` and `PlanTurn` methods supply the standard activation tool and visibility rules.
+
+For a custom tool schema, register `engine.TargetTools()` alongside your own activation tool. Bind `state := engine.Restore(turn.Messages)` to that tool during planning and use `state.Plan(ctx, turn.Tools, turn.Resolver)` for the same snapshot. Return the JSON encoding of `state.Activate(ctx, identifiers)`'s successful result under the configured activation tool name. Only a subsequent turn can restore that result.
+
 Feature gates default to off. Use `blades.WithFeatures` for plugin tool namespacing and session cache keys. Configure inline tool declarations and caching separately on the [OpenAI](./contrib/openai/README.md) or [Anthropic](./contrib/anthropic/README.md) provider.
 
 ## Skills
