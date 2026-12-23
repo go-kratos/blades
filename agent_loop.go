@@ -542,7 +542,7 @@ func (l *agentLoop) finalizeToolResult(
 	call content.ToolUse,
 	execResult execute.Result,
 ) (execute.Result, error) {
-	result := &tools.Result{Parts: execResult.Parts}
+	result := &tools.Result{Parts: execResult.Parts, State: execResult.State}
 	hookCall := &hook.ToolCall{
 		ID:        call.ID,
 		AgentName: l.agent.name,
@@ -556,6 +556,7 @@ func (l *agentLoop) finalizeToolResult(
 		}
 	}
 	execResult.Parts = result.Parts
+	execResult.State = result.State
 	return execResult, nil
 }
 
@@ -565,6 +566,7 @@ func (l *agentLoop) emitToolEnd(result execute.Result) {
 		Name:    result.Name,
 		Parts:   result.Parts,
 		IsError: result.IsError,
+		State:   result.State,
 	}
 }
 

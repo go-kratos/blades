@@ -171,10 +171,11 @@ type ToolEnd struct {
     Name    string
     Parts   []content.Part
     IsError bool
+    State   any
 }
 ```
 
-`ToolUse` 来自模型，`ToolStart` 由 Loop 在全部 `BeforeTool` 完成后按源顺序发出，表示该调用已进入本批次。所有 `ToolStart` 发出后，Loop 按 `tools.Ordered` 和 `tools.SerializeBy` 划分车道。同一车道按源顺序执行，车道间可以并发。`ToolEnd` 按完成顺序发出，写回模型上下文的 `content.ToolResult` 保留源顺序。`ToolEnd.Parts` 直接复用 `tools.Result{Parts []content.Part}`，再包装为 `content.ToolResult` 写回模型上下文；若 policy deny / ask / error 在 `ToolStart` 后阻止了 `Tool.Handle`，对应 `ToolEnd` 会带 `IsError=true`。
+`ToolUse` 来自模型，`ToolStart` 由 Loop 在全部 `BeforeTool` 完成后按源顺序发出，表示该调用已进入本批次。所有 `ToolStart` 发出后，Loop 按 `tools.Ordered` 和 `tools.SerializeBy` 划分车道。同一车道按源顺序执行，车道间可以并发。`ToolEnd` 按完成顺序发出，写回模型上下文的 `content.ToolResult` 保留源顺序。`AfterTool` 处理后的 `Parts` 写入事件和模型消息，`State` 只交给事件消费者。若 policy deny / ask / error 在 `ToolStart` 后阻止了 `Tool.Handle`，对应 `ToolEnd` 会带 `IsError=true`。
 
 每个成功汇总且被全部 `AfterModel` hook 接受的 primary `model.Provider.Stream` 响应都必须输出一个 `AssistantMessageEnd`：
 

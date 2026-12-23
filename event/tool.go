@@ -29,6 +29,8 @@ type ToolEnd struct {
 	Name    string
 	Parts   []content.Part
 	IsError bool
+	// State carries application output from tools.Result after AfterTool hooks.
+	State any
 }
 
 func (ToolEnd) output() {}

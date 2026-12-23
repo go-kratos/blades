@@ -15,6 +15,7 @@ import (
 // Result is the normalized outcome of one tool invocation.
 type Result struct {
 	content.ToolResult
+	State  any
 	Err    error
 	Action event.Action
 }
@@ -170,12 +171,12 @@ func (r Runtime) executeSingle(ctx context.Context, call content.ToolUse) Result
 		}
 	}
 
-	var parts []content.Part
-	if res != nil {
-		parts = res.Parts
+	if res == nil {
+		res = &tools.Result{}
 	}
 	return Result{
-		ToolResult: content.ToolResult{ID: call.ID, Name: call.Name, Parts: parts},
+		ToolResult: content.ToolResult{ID: call.ID, Name: call.Name, Parts: res.Parts},
+		State:      res.State,
 	}
 }
 

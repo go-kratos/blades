@@ -80,11 +80,12 @@ func (EchoTool) Handle(ctx context.Context, input json.RawMessage) (*tools.Resul
 
 ## 3. Result
 
-工具结果只包含多模态内容：
+工具结果包含模型可见的多模态内容和可选的应用状态。
 
 ```go
 type Result struct {
     Parts []content.Part
+    State any
 }
 ```
 
@@ -96,7 +97,7 @@ type Result struct {
 - 二进制、文件、URI 或 JSON 结果使用 `content.DataPart` / `content.FilePart` / `content.FileRefPart`，并通过 MIME 表达格式。
 - provider 可校验的思考内容使用 `content.Thinking`。
 
-`tools/` 不定义统一元数据字段。业务标识、审计字段和展示数据应由应用层结构或调用上下文承载。
+`Result.State` 由应用定义，例如已验证的卡片。Loop 将它交给 `AfterTool`，再把最终值放入 `event.ToolEnd.State`。只有 `Parts` 进入模型消息和 Session。宿主负责状态的序列化和持久化。工具返回后不得再修改交出的状态。
 
 ## 4. 可选过滤器
 

@@ -846,6 +846,56 @@ func TestLLMAgentBeforeToolCanRewriteInput(t *testing.T) {
 	assert.Equal(t, "calculate", rewrite.toolName)
 }
 
+type toolStateHook struct {
+	hook.Noop
+	seen any
+}
+
+func (h *toolStateHook) AfterTool(_ context.Context, _ *hook.ToolCall, result *tools.Result, _ error) error {
+	h.seen = result.State
+	result.State = "processed-view"
+	return nil
+}
+
+func TestToolStateOnlyReachesHooksAndEvents(t *testing.T) {
+	provider := dummyprovider.New(
+		dummyprovider.ToolUseResponse("card-1", "card", json.RawMessage(`{}`)),
+		dummyprovider.TextResponse("done"),
+	)
+	tool := functionalTool{name: "card", fn: func(context.Context, json.RawMessage) (*tools.Result, error) {
+		res := tools.TextResult("created")
+		res.State = "original-view"
+		return res, nil
+	}}
+	state, capture := &toolStateHook{}, &skillRequestCapture{}
+	agent, err := blades.NewAgent("cards", blades.WithModel(provider), blades.WithTools(tool), blades.WithHooks(state, capture))
+	if !assert.NoError(t, err) {
+		return
+	}
+	sess := session.NewSession()
+	ctx := session.NewContext(context.Background(), sess)
+	outputs, err := collectAllAgentOutputs(ctx, agent, promptInputs("draw"))
+	assert.NoError(t, err)
+	end, ok := findToolEnd(outputs, "card-1")
+	assert.True(t, ok)
+	assert.Equal(t, "original-view", state.seen)
+	assert.Equal(t, "processed-view", end.State)
+	assert.Equal(t, "created", textFromParts(end.Parts))
+	history, err := sess.Messages(ctx)
+	assert.NoError(t, err)
+	requests := capture.Requests()
+	if !assert.Len(t, requests, 2) {
+		return
+	}
+	for _, messages := range [][]*model.Message{requests[1].Messages, history} {
+		encoded, err := json.Marshal(messages)
+		assert.NoError(t, err)
+		assert.Contains(t, string(encoded), "created")
+		assert.NotContains(t, string(encoded), "original-view")
+		assert.NotContains(t, string(encoded), "processed-view")
+	}
+}
+
 func TestLLMAgentAfterToolCanRewriteResult(t *testing.T) {
 	provider := dummyprovider.NewProvider(
 		dummyprovider.AssistantResponse(
