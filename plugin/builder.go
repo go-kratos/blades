@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/go-kratos/blades/hook"
-	"github.com/go-kratos/blades/model"
 	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/tools"
@@ -30,7 +29,6 @@ type declarativePlugin struct {
 	resolver         tools.Resolver
 	policies         []policy.Policy
 	hooks            []hook.Hook
-	transformer      ModelRequestTransformer
 	turnPlanner      TurnPlanner
 	validators       []func() error
 	toolNameMaxLen   int
@@ -110,18 +108,6 @@ func WithHook(h hook.Hook) Option {
 	}
 }
 
-// WithModelRequestTransformer sets the plugin's provider request transformation.
-func WithModelRequestTransformer(transformer ModelRequestTransformer) Option {
-	return func(p *declarativePlugin) {
-		p.transformer = transformer
-	}
-}
-
-// WithModelRequestTransformerFunc sets a function as the request transformer.
-func WithModelRequestTransformerFunc(fn ModelRequestTransformerFunc) Option {
-	return WithModelRequestTransformer(fn)
-}
-
 func WithTurnPlanner(tp TurnPlanner) Option {
 	return func(p *declarativePlugin) {
 		if tp == nil {
@@ -198,13 +184,6 @@ func (p *declarativePlugin) Policy() policy.Policy {
 
 func (p *declarativePlugin) Hook() hook.Hook {
 	return ChainHooks(p.hooks...)
-}
-
-func (p *declarativePlugin) TransformRequest(ctx context.Context, req *model.Request) (*model.Request, error) {
-	if p.transformer == nil {
-		return req, nil
-	}
-	return p.transformer.TransformRequest(ctx, req)
 }
 
 func (p *declarativePlugin) PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error) {

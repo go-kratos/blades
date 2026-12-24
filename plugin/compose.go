@@ -352,29 +352,6 @@ func CollectHooks(agentHooks []hook.Hook, plugins []Plugin) []hook.Hook {
 	return hooks
 }
 
-// TransformModelRequest applies run plugins in registration order. A failed
-// transformation or missing result stops the chain before provider dispatch.
-func TransformModelRequest(ctx context.Context, plugins []Plugin, req *model.Request) (*model.Request, error) {
-	if req == nil {
-		return nil, errors.New("plugin: model request is required")
-	}
-	for _, p := range plugins {
-		transformer, ok := p.(ModelRequestTransformer)
-		if !ok {
-			continue
-		}
-		next, err := transformer.TransformRequest(ctx, req)
-		if err != nil {
-			return nil, fmt.Errorf("plugin %q: transform model request: %w", p.Name(), err)
-		}
-		if next == nil {
-			return nil, fmt.Errorf("plugin %q: transformer returned a nil model request", p.Name())
-		}
-		req = next
-	}
-	return req, nil
-}
-
 func PlanTurn(ctx context.Context, plugins []Plugin, initial TurnContext) (TurnPlan, error) {
 	cur := TurnContext{
 		Messages: initial.Messages,

@@ -21,7 +21,7 @@
 - [Skills 渐进式加载](./design-skills.md) - `SKILL.md`、目录注入、按需加载工具与 Policy 边界 `[implemented]`
 - [Compact 系统](./design-compact.md) - 单一 Compactor 接口与内置实现（Window/Summarize/Chain） `[draft]`
 - [Context Management](./design-context-management.md) - 默认 Agent 的插件上下文注入、工具规划、请求计数与压缩阈值 `[current]`
-- [Model 与 Provider](./design-model-provider.md) - `model/` Message、Part、Provider（Name/Generate/Stream）、TokenCounter、Request/Response/Chunk、特性开关与内联工具声明 `[draft]`
+- [Model 与 Provider](./design-model-provider.md) - `model/` Message、Part、Provider（Name/Generate/Stream）、Middleware、TokenCounter、Request/Response/Chunk、特性开关与内联工具声明 `[draft]`
 - [JSON Repair Package](./design-json-repair.md) - Provider-neutral semantic recovery for malformed tool-call JSON `[implemented]`
 
 ## 参考文档

@@ -94,6 +94,27 @@ type EmbeddingProvider interface {
 
 后续如需 Rerank / Vision / Audio / Realtime，按同样形态新增独立接口，不混入 `Provider`。
 
+### 3.1 Provider Middleware 与出站请求转换
+
+横切传输逻辑（如重试、限流、签名）与协议载荷物化（如将消息中的外部引用 `content.FilePart` 下载转换为内联 `content.DataPart`）通过 `model.Middleware` 装饰 `Provider`，而不混入 `plugin/` 或 Agent Loop：
+
+```go
+type Middleware func(Provider) Provider
+
+type RequestTransformer interface {
+    TransformRequest(ctx context.Context, req *Request) (*Request, error)
+}
+
+type RequestTransformerFunc func(ctx context.Context, req *Request) (*Request, error)
+
+func Chain(p Provider, middlewares ...Middleware) Provider
+func TransformRequest(transformer RequestTransformer) Middleware
+func TransformRequestFunc(fn RequestTransformerFunc) Middleware
+```
+
+- `Chain(p, m1, m2)` 按外层到内层顺序包裹 `p`：请求先经过 `m1` 再经过 `m2`，最后进入底层 `p`。
+- `TransformRequest` / `TransformRequestFunc` 同时作用于 `Generate` 与 `Stream`（包括主循环流式调用和 `compact.NewModelSummarizer` 等同步调用）。输入 `Request` 及 `Messages` 视为只读，未修改时原样返回，改写时仅浅拷贝受影响字段；在 Agent Loop 中它天然位于压缩与 `BeforeModel` 之后，`AfterModel` 与 `Session` 历史均保持转换前的轻量请求形态。转换返回错误或 `nil` 请求时直接中止，不调用底层 `Provider`。
+
 ## 4. Request
 
 `Request` 是一次 provider 调用的完整输入：
@@ -472,7 +493,7 @@ Options 处理：
 
 ## 11. 实现职责边界
 
-`model/` 只定义协议和最小 helper（`Collect`、`MergeOptions`）。以下能力由 provider adapter 或上层组合实现，不进入协议字段：
+`model/` 只定义协议和最小组合 helper（`Collect`、`MergeOptions`、`Chain`、`TransformRequest`）。以下能力由 provider adapter 或 `Middleware` 组合实现，不进入协议字段：
 
 - 网络重试、限速、熔断与 provider fallback。
 - token 编码器加载与缓存。

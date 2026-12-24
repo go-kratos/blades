@@ -11,6 +11,7 @@ description: Use when choosing between a Blades Go plugin, a standalone tool, or
 | --- | --- |
 | One always-available tool or a shared tool source | `blades.WithTools` or `blades.WithToolsResolver` |
 | One agent-wide lifecycle callback or permission rule | `blades.WithHooks` or `blades.WithPolicy` |
+| Outgoing model request rewriting, media inlining, or provider wrapping | `model.Chain` with `model.Middleware` or `model.TransformRequestFunc` |
 | Reusable instructions and reference files | `blades.WithSkills` |
 | Tools that belong together with instructions, hooks, policy, or per-run state | A named plugin registered with `blades.WithPlugins` |
 | Specialized instructions or tools worth an extra model turn | Wrap the plugin in `activator.NewPlugin`. Add a resolver to defer tool discovery. |
@@ -49,7 +50,7 @@ func newAssistant(provider model.Provider, calculate tools.Tool, onDemand bool) 
 - Implement `Spec() tools.ToolSpec` for the tool name, description, and input schema. Validate input in `Handle(ctx context.Context, input json.RawMessage) (*tools.Result, error)` and pass `ctx` to downstream calls.
 - Add `plugin.WithPolicy` or `plugin.WithHook` for behavior that travels with the plugin. Enforce authorization independently of activation.
 - For mutable run state, implement [plugin.Runner](../../../plugin/plugin.go) on a type with `Name() string` or an embedded `plugin.Base`. Have `NewRun` return a fresh plugin for each run.
-- For custom tool filtering, use `plugin.WithTurnPlannerFunc`. Preserve the incoming tools and resolver unless deliberately changing them. Register plugins that require their own turn planner, context injector, or model request transformer directly. The activator runs its own planning and catalog injection.
+- For custom tool filtering, use `plugin.WithTurnPlannerFunc`. Preserve the incoming tools and resolver unless deliberately changing them. Register plugins that require their own turn planner or context injector directly. The activator runs its own planning and catalog injection.
 
 ## Load instructions and tools on demand
 
