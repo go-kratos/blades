@@ -496,6 +496,14 @@ func (p namespacedPlugin) Hook() hook.Hook {
 	return hp.Hook()
 }
 
+func (p namespacedPlugin) TransformRequest(ctx context.Context, req *model.Request) (*model.Request, error) {
+	t, ok := p.inner.(ModelRequestTransformer)
+	if !ok {
+		return req, nil
+	}
+	return t.TransformRequest(ctx, req)
+}
+
 func (p namespacedPlugin) PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error) {
 	tp, ok := p.inner.(TurnPlanner)
 	if !ok {

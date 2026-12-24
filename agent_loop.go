@@ -420,13 +420,17 @@ func (l *agentLoop) buildRequest(ctx context.Context) (*model.Request, error) {
 }
 
 func (l *agentLoop) streamModelCall(ctx context.Context, req *model.Request) (*model.Response, error) {
+	providerReq, err := plugin.TransformModelRequest(ctx, l.plugins, req)
+	if err != nil {
+		return nil, err
+	}
 	var (
 		parts      []content.Part
 		stopReason model.StopReason
 		usage      model.Usage
 	)
 
-	for chunk, err := range l.agent.provider.Stream(ctx, req) {
+	for chunk, err := range l.agent.provider.Stream(ctx, providerReq) {
 		if err != nil {
 			return nil, err
 		}

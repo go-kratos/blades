@@ -246,3 +246,20 @@ func TestContextInjectorSlots(t *testing.T) {
 	assert.Equal(t, model.RoleUser, out[4].Role)
 	assert.Equal(t, "<todo>1</todo>\n\n<plan>ok</plan>", out[4].Parts[0].(content.Text).Text)
 }
+
+func TestTransformModelRequestEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	out, err := plugin.TransformModelRequest(t.Context(), nil, nil)
+	assert.Nil(t, out)
+	assert.ErrorContains(t, err, "model request is required")
+
+	req := &model.Request{System: "base"}
+	plugins := []plugin.Plugin{
+		plugin.New("nil_iface", plugin.WithModelRequestTransformer(nil)),
+		plugin.New("nil_func", plugin.WithModelRequestTransformerFunc(nil)),
+	}
+	got, err := plugin.TransformModelRequest(t.Context(), plugins, req)
+	require.NoError(t, err)
+	assert.Same(t, req, got)
+}

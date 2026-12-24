@@ -98,6 +98,23 @@ type HookProvider interface {
 	Hook() hook.Hook
 }
 
+// ModelRequestTransformer prepares the provider request after BeforeModel,
+// once per model call. Treat the input and its messages as read-only. Return
+// the input unchanged or copy just the fields that need rewriting.
+type ModelRequestTransformer interface {
+	TransformRequest(ctx context.Context, req *model.Request) (*model.Request, error)
+}
+
+// ModelRequestTransformerFunc adapts a function to ModelRequestTransformer.
+type ModelRequestTransformerFunc func(context.Context, *model.Request) (*model.Request, error)
+
+func (f ModelRequestTransformerFunc) TransformRequest(ctx context.Context, req *model.Request) (*model.Request, error) {
+	if f == nil {
+		return req, nil
+	}
+	return f(ctx, req)
+}
+
 type TurnContext struct {
 	Messages []*model.Message
 	Tools    []tools.Tool

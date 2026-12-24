@@ -41,7 +41,7 @@ Blades 核心已经按职责拆分为最小正交原语：`prompt.Builder`、`to
 
 ### 方案概述
 
-新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与 AgentOS 扩展缝隙：`Compiler`（接收 `CompileContext`）、`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`Describer`、`PromptProvider`、`ContextProvider`、`ToolProvider`、`ResolverProvider`、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
+新增核心能力包 `plugin/`，以单方法最小接口 `Plugin`（`Name() string`）为基座，通过可选小接口按需组合生命周期与 AgentOS 扩展缝隙：`Compiler`（接收 `CompileContext`）、`Validator`、`Merger`、`Runner`（单次 `Run` 隔离）、`Describer`、`PromptProvider`、`ContextProvider`、`ToolProvider`、`ResolverProvider`、`ModelRequestTransformer`（发送前转换请求）、`TurnPlanner`（压缩前后工具裁剪 + Resolver 门控 + `model.ToolAnchors`）、`PolicyProvider`、`HookProvider`。同时在 `tools/` 中引入纯框架侧调度元数据 `tools.Schedule`（`Ordered` / `SerializeBy` / `Scope`），插件工具自动以 `Plugin.Name()` 作为默认互斥作用域，由 `agentLoop` 在单次 tool wave 内按车道并发调度。
 
 ### 架构设计
 
@@ -55,7 +55,7 @@ flowchart TD
 
     subgraph CorePlugin["plugin/ Package"]
         PI["Plugin + Lifecycle (Validator / Merger / Runner)"]
-        CAP["Capabilities (Prompt / Tools / Resolver / TurnPlanner / Policy / Hook)"]
+        CAP["Capabilities (Prompt / Tools / Resolver / TurnPlanner / Policy / Hook / ModelRequestTransformer)"]
     end
 
     subgraph RootRuntime["Root blades Runtime"]
@@ -137,6 +137,10 @@ type TurnPlan struct {
     Anchors  model.ToolAnchors
 }
 
+type ModelRequestTransformer interface {
+    TransformRequest(ctx context.Context, req *model.Request) (*model.Request, error)
+}
+
 type TurnPlanner interface {
     PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error)
 }
@@ -145,7 +149,7 @@ type TurnPlanner interface {
 为降低自定义插件编写成本，`plugin/` 同时提供：
 
 - **`plugin.Base`**：可嵌入的基础结构体（提供 `Name()` 与 `SetName(name)`），所有内建/嵌入式插件统一提供 `DefaultPluginName` 与 `WithName(name)` 选项，允许在同一 Agent 上挂载多个命名实例。
-- **`plugin.New(name, opts...)`**：函数式构造器（`WithDisplayName`、`WithDescription`、`WithInstruction`、`WithPrompt`、`WithContextInjector`、`WithTools`、`WithResolver`、`WithPolicy`、`WithHook`、`WithTurnPlanner`、`WithTurnPlannerFunc`、`WithToolNameMaxLength`、`WithValidator`），数行代码即可把一组工具、提示词、策略与生命周期钩子封装为独立插件。
+- **`plugin.New(name, opts...)`**：函数式构造器（`WithDisplayName`、`WithDescription`、`WithInstruction`、`WithPrompt`、`WithContextInjector`、`WithTools`、`WithResolver`、`WithPolicy`、`WithHook`、`WithModelRequestTransformer`、`WithModelRequestTransformerFunc`、`WithTurnPlanner`、`WithTurnPlannerFunc`、`WithToolNameMaxLength`、`WithValidator`），数行代码即可把一组工具、提示词、策略与生命周期钩子封装为独立插件。
 - **`plugin.ChainResolvers(resolvers...)`**：组合多个 `tools.Resolver`（保留 `tools.DynamicResolver` 能力；当某个 Resolver 返回 `tools.ErrResolveFeedback` 时，仅在后续 Resolver 均未命中该工具时才将引导错误返回给模型）。
 
 #### 2. Tool-Wave 车道调度（`tools.Schedule`）
@@ -197,6 +201,7 @@ func SerializeBy(t Tool, arg string) Tool
    - `FirstUserPrompt` 在首条用户消息前插入文本，`EveryUserPrompt` 与 `LastUserPrompt` 分别在每条和末条用户消息后追加文本。`TailUserPrompt` 追加到末尾的用户消息，若末尾为其他角色则新增用户消息。这些助手只修改请求视图。自定义 `ContextInjector` 也应复制要修改的消息及其内容。
    - **压缩前**：在执行 `ContextInjector` 后的请求消息视图上运行 `TurnPlanner.PlanTurn`。配置了 Compactor 时，按 `model.ContextWindow.Threshold()` 判断是否压缩（`Compactor` 仍作用在原始 `Session` 消息快照上，避免重复注入）。
    - **压缩后**：在压缩后的消息视图上重新执行 `ContextInjector` 并运行 `TurnPlanner.PlanTurn`，得到最终 `Request.Tools`、合并后的 `model.ToolAnchors`（写入 `Request.Options`），以及冻结给本次 `executeToolWave` 的工具集与 `Resolver` 快照。
+   - **发送前**：所有 `BeforeModel` 完成后，主模型调用按注册顺序执行运行实例的 `ModelRequestTransformer.TransformRequest`，再将最终请求交给 Provider。转换只执行一次，不参与计数、压缩或工具授权。输入视为只读，未修改时直接返回原请求，改写时只复制受影响的字段和消息。例如图片可在此时转换为内联数据，避免改写会话历史。`AfterModel` 仍接收转换前的请求。转换失败或返回空请求会跳过 Provider 并通知 `AfterModel`。
 
 #### 4. `skills/` 迁移为标准 Plugin
 
