@@ -5,7 +5,7 @@ description: Choose, configure, and verify Blades feature gates for a model, gat
 
 # Blades feature gates
 
-Identify the model ID, gateway, and API protocol. Check the matching section of the [provider matrix](../../../contrib/providers/doc.go), including its fallback protocols. For example, the documented Kimi K3.1 and MiniMax-M4 endpoints use `additional_tools` on Responses and top-level tools on Chat and Messages.
+Identify the model ID, gateway, and API protocol. Check the matching section of the [provider matrix](../../../contrib/PROVIDERS.md), including its fallback protocols. For example, the documented Kimi K3.1 and MiniMax-M4 endpoints use `additional_tools` on Responses and top-level tools on Chat and Messages.
 
 ## Choose the gates
 

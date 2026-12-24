@@ -258,7 +258,7 @@ Agent 和 Provider 分别通过 `model.NewFeatures` 创建实例级 `model.Featu
 | OpenAI Responses | `additional_tools` | `openai.WithResponsesToolAnchoring` 支持 `additional_tools`、`tool_search`、`tools_added`、`off` |
 | Anthropic Messages | `tool_addition` | `anthropic.WithToolAnchoring` 支持 `tool_addition`、`tools_added`、`off` |
 
-显式指定支持的模式会覆盖 Provider 的 `InlineTools` 开关，`off` 强制发送完整顶层工具列表。`tools_added` 将工具定义附在对应工具结果的文本中。各模式的请求格式见 [OpenAI](../contrib/openai/README.md) 和 [Anthropic](../contrib/anthropic/README.md) 文档。接入示例见 [contrib/providers](../contrib/providers/doc.go)。
+显式指定支持的模式会覆盖 Provider 的 `InlineTools` 开关，`off` 强制发送完整顶层工具列表。`tools_added` 将工具定义附在对应工具结果的文本中。各模式的请求格式见 [OpenAI](../contrib/openai/README.md) 和 [Anthropic](../contrib/anthropic/README.md) 文档。接入示例见 [contrib/PROVIDERS.md](../contrib/PROVIDERS.md)。
 
 ## 5. Response 与 Chunk
 
