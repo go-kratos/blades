@@ -110,6 +110,9 @@ type TurnPlan struct {
 	Anchors  model.ToolAnchors
 }
 
+// TurnPlanner customizes the visible tools, resolver, and inline anchors for a
+// turn. Pass turn.Tools and turn.Resolver through unless deliberately replacing
+// or clearing them.
 type TurnPlanner interface {
 	PlanTurn(ctx context.Context, turn TurnContext) (TurnPlan, error)
 }

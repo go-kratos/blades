@@ -255,3 +255,60 @@ func TestAgentSkillsAndPluginPolicyWithToolNamespace(t *testing.T) {
 	assert.Contains(t, toolNames(forkReqs[0].Tools), "skills____load_skill")
 	assert.Contains(t, toolNames(forkReqs[0].Tools), "fs____read_file")
 }
+
+func TestAgentRejectsDuplicateToolNamesWithoutNamespace(t *testing.T) {
+	t.Parallel()
+
+	provider := dummyprovider.New(dummyprovider.TextResponse("ok"))
+	makeSearchTool := func() tools.Tool {
+		return functionalTool{
+			name: "search",
+			fn: func(_ context.Context, _ json.RawMessage) (*tools.Result, error) {
+				return tools.TextResult("ok"), nil
+			},
+		}
+	}
+
+	t.Run("plugin_vs_plugin", func(t *testing.T) {
+		t.Parallel()
+		_, err := blades.NewAgent(
+			"assistant",
+			blades.WithModel(provider),
+			blades.WithPlugins(
+				plugin.New("github", plugin.WithTools(makeSearchTool())),
+				plugin.New("notion", plugin.WithTools(makeSearchTool())),
+			),
+		)
+		require.ErrorContains(t, err, `duplicate tool "search"`)
+		require.ErrorContains(t, err, plugin.FeatureToolNamespace)
+	})
+
+	t.Run("agent_vs_plugin", func(t *testing.T) {
+		t.Parallel()
+		_, err := blades.NewAgent(
+			"assistant",
+			blades.WithModel(provider),
+			blades.WithTools(makeSearchTool()),
+			blades.WithPlugins(plugin.New("github", plugin.WithTools(makeSearchTool()))),
+		)
+		require.ErrorContains(t, err, `duplicate tool "search"`)
+		require.ErrorContains(t, err, plugin.FeatureToolNamespace)
+	})
+
+	t.Run("resolver_vs_plugin", func(t *testing.T) {
+		t.Parallel()
+		res := &deferredToolResolver{
+			visible: []tools.Tool{makeSearchTool()},
+		}
+		agent, err := blades.NewAgent(
+			"assistant",
+			blades.WithModel(provider),
+			blades.WithToolsResolver(res),
+			blades.WithPlugins(plugin.New("github", plugin.WithTools(makeSearchTool()))),
+		)
+		require.NoError(t, err)
+		_, err = agent.Run(t.Context(), promptInputs("hi"))
+		require.ErrorContains(t, err, `duplicate tool "search"`)
+		require.ErrorContains(t, err, plugin.FeatureToolNamespace)
+	})
+}

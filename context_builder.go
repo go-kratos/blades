@@ -134,17 +134,13 @@ func (b contextBuilder) resolveAllTools(ctx context.Context) ([]tools.Tool, erro
 		if b.allTools != nil {
 			return b.allTools, nil
 		}
-		return resolveInitialTools(ctx, b.agent.tools, b.resolver, b.pluginTools)
+		return b.agent.resolveInitialTools(ctx, b.agent.tools, b.resolver, b.pluginTools)
 	}
 	resolved, err := dyn.ListTurn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	allTools := make([]tools.Tool, 0, len(b.agent.tools)+len(resolved)+len(b.pluginTools))
-	allTools = append(allTools, b.agent.tools...)
-	allTools = append(allTools, resolved...)
-	allTools = append(allTools, b.pluginTools...)
-	return allTools, nil
+	return b.agent.mergeTools(b.agent.tools, resolved, b.pluginTools)
 }
 
 func (b contextBuilder) compactIfNeeded(

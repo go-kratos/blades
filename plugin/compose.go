@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/go-kratos/blades/content"
@@ -34,8 +36,12 @@ func CompileWithContext(ctx CompileContext, plugins []Plugin) ([]Plugin, error) 
 			continue
 		}
 		p := UnwrapPlugin(raw)
+		origName := strings.TrimSpace(p.Name())
 		if c, ok := p.(Compiler); ok {
 			p = c.Compile(ctx)
+			if p == nil {
+				return nil, fmt.Errorf("plugin %q: Compile returned nil", origName)
+			}
 		}
 		name := strings.TrimSpace(p.Name())
 		if name == "" {
@@ -233,14 +239,82 @@ func CollectTools(plugins []Plugin) []tools.Tool {
 }
 
 func CollectResolver(base tools.Resolver, plugins []Plugin) tools.Resolver {
-	resolvers := make([]tools.Resolver, 0, 1+len(plugins))
-	resolvers = append(resolvers, base)
+	var resolvers []tools.Resolver
+	resolvers = appendFlattenedResolvers(resolvers, base)
 	for _, p := range plugins {
 		if rp, ok := p.(ResolverProvider); ok {
-			resolvers = append(resolvers, scopeResolver(rp.Resolver(), p.Name(), false, pluginToolNameMaxLength(p)))
+			resolvers = appendFlattenedResolvers(resolvers, scopeResolver(rp.Resolver(), p.Name(), false, pluginToolNameMaxLength(p)))
+		}
+	}
+	hasDynamic := false
+	for _, r := range resolvers {
+		if _, ok := r.(tools.DynamicResolver); ok {
+			hasDynamic = true
+			break
+		}
+	}
+	if hasDynamic {
+		for i, r := range resolvers {
+			if _, ok := r.(tools.DynamicResolver); !ok {
+				resolvers[i] = &cachedListResolver{inner: r}
+			}
 		}
 	}
 	return ChainResolvers(resolvers...)
+}
+
+func appendFlattenedResolvers(dst []tools.Resolver, r tools.Resolver) []tools.Resolver {
+	if r == nil {
+		return dst
+	}
+	switch v := r.(type) {
+	case chainedResolver:
+		for _, child := range v.resolvers {
+			dst = appendFlattenedResolvers(dst, child)
+		}
+		return dst
+	case dynamicChainedResolver:
+		for _, child := range v.resolvers {
+			dst = appendFlattenedResolvers(dst, child)
+		}
+		return dst
+	default:
+		return append(dst, r)
+	}
+}
+
+type cachedListResolver struct {
+	inner  tools.Resolver
+	mu     sync.Mutex
+	listed bool
+	tools  []tools.Tool
+}
+
+func (r *cachedListResolver) List(ctx context.Context) ([]tools.Tool, error) {
+	r.mu.Lock()
+	if r.listed {
+		out := slices.Clone(r.tools)
+		r.mu.Unlock()
+		return out, nil
+	}
+	r.mu.Unlock()
+
+	ts, err := r.inner.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if !r.listed {
+		r.tools = slices.Clone(ts)
+		r.listed = true
+	}
+	out := slices.Clone(r.tools)
+	r.mu.Unlock()
+	return out, nil
+}
+
+func (r *cachedListResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
+	return r.inner.Resolve(ctx, name)
 }
 
 func CollectPolicy(agentPolicy policy.Policy, plugins []Plugin) policy.Policy {
@@ -435,7 +509,10 @@ func (c chainedResolver) List(ctx context.Context) ([]tools.Tool, error) {
 }
 
 func (c chainedResolver) Resolve(ctx context.Context, name string) (tools.Tool, error) {
-	var firstFeedback error
+	var (
+		firstFeedback error
+		firstErr      error
+	)
 	for _, r := range c.resolvers {
 		t, err := r.Resolve(ctx, name)
 		if err != nil {
@@ -445,7 +522,10 @@ func (c chainedResolver) Resolve(ctx context.Context, name string) (tools.Tool, 
 				}
 				continue
 			}
-			return nil, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		if t != nil {
 			return t, nil
@@ -454,7 +534,7 @@ func (c chainedResolver) Resolve(ctx context.Context, name string) (tools.Tool, 
 	if firstFeedback != nil {
 		return nil, firstFeedback
 	}
-	return nil, nil
+	return nil, firstErr
 }
 
 type dynamicChainedResolver struct {

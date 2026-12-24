@@ -246,3 +246,122 @@ func TestContextInjectorSlots(t *testing.T) {
 	assert.Equal(t, model.RoleUser, out[4].Role)
 	assert.Equal(t, "<todo>1</todo>\n\n<plan>ok</plan>", out[4].Parts[0].(content.Text).Text)
 }
+
+type errorOnMissResolver struct {
+	listCalls int
+	notFound  error
+	tools     map[string]tools.Tool
+}
+
+func (r *errorOnMissResolver) List(_ context.Context) ([]tools.Tool, error) {
+	r.listCalls++
+	var out []tools.Tool
+	for _, t := range r.tools {
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (r *errorOnMissResolver) Resolve(_ context.Context, name string) (tools.Tool, error) {
+	if t, ok := r.tools[name]; ok {
+		return t, nil
+	}
+	return nil, r.notFound
+}
+
+type countingDynamicResolver struct {
+	turnCalls int
+	tool      tools.Tool
+}
+
+func (r *countingDynamicResolver) List(_ context.Context) ([]tools.Tool, error) {
+	return []tools.Tool{r.tool}, nil
+}
+
+func (r *countingDynamicResolver) ListTurn(_ context.Context) ([]tools.Tool, error) {
+	r.turnCalls++
+	return []tools.Tool{r.tool}, nil
+}
+
+func (r *countingDynamicResolver) Resolve(_ context.Context, name string) (tools.Tool, error) {
+	if r.tool != nil && r.tool.Spec().Name == name {
+		return r.tool, nil
+	}
+	return nil, nil
+}
+
+type nilCompilerPlugin struct {
+	plugin.Base
+}
+
+func (nilCompilerPlugin) Compile(plugin.CompileContext) plugin.Plugin {
+	return nil
+}
+
+func TestChainResolversContinuesOnNonFeedbackErrors(t *testing.T) {
+	t.Parallel()
+
+	mcpRes := &errorOnMissResolver{
+		notFound: errors.New("mcp: tool not found"),
+		tools:    map[string]tools.Tool{"mcp_tool": stubTool{name: "mcp_tool"}},
+	}
+	actRes := feedbackResolver{
+		feedbackMsg: "call activate_plugins first",
+		tools:       map[string]tools.Tool{"plugin_tool": stubTool{name: "plugin_tool"}},
+	}
+	chained := plugin.ChainResolvers(mcpRes, actRes)
+
+	resolved, err := chained.Resolve(t.Context(), "plugin_tool")
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	assert.Equal(t, "plugin_tool", resolved.Spec().Name)
+
+	missing, err := chained.Resolve(t.Context(), "gated_tool")
+	assert.Nil(t, missing)
+	fb, ok := tools.IsResolveFeedback(err)
+	require.True(t, ok)
+	assert.Equal(t, "call activate_plugins first", fb.Message)
+
+	onlyMCP := plugin.ChainResolvers(mcpRes, feedbackResolver{tools: map[string]tools.Tool{}})
+	missing, err = onlyMCP.Resolve(t.Context(), "unknown")
+	assert.Nil(t, missing)
+	assert.EqualError(t, err, "mcp: tool not found")
+}
+
+func TestCollectResolverCachesStaticListPerRunWhenDynamicPresent(t *testing.T) {
+	t.Parallel()
+
+	staticMCP := &errorOnMissResolver{
+		notFound: errors.New("not found"),
+		tools:    map[string]tools.Tool{"mcp_ping": stubTool{name: "mcp_ping"}},
+	}
+	dynRes := &countingDynamicResolver{tool: stubTool{name: "dyn_tool"}}
+
+	collected := plugin.CollectResolver(
+		staticMCP,
+		[]plugin.Plugin{plugin.New("dyn", plugin.WithResolver(dynRes))},
+	)
+	dynCollected, ok := collected.(tools.DynamicResolver)
+	require.True(t, ok)
+
+	initial, err := collected.List(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, initial, 2)
+
+	for range 3 {
+		turnTools, err := dynCollected.ListTurn(t.Context())
+		require.NoError(t, err)
+		assert.Len(t, turnTools, 2)
+	}
+	assert.Equal(t, 1, staticMCP.listCalls)
+	assert.Equal(t, 3, dynRes.turnCalls)
+}
+
+func TestCompileRejectsNilCompilerOutput(t *testing.T) {
+	t.Parallel()
+
+	_, err := plugin.Compile([]plugin.Plugin{
+		nilCompilerPlugin{Base: plugin.NewBase("bad_compiler")},
+	})
+	require.ErrorContains(t, err, `plugin "bad_compiler": Compile returned nil`)
+}

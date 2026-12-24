@@ -64,3 +64,34 @@ func TestExecuteSingleFallsBackToGenericToolNotFoundOnOtherErrors(t *testing.T) 
 		assert.Equal(t, "tool not found: missing_tool", content.TextFromParts(res.Parts))
 	}
 }
+
+type countingErrorResolver struct {
+	calls int
+	err   error
+}
+
+func (r *countingErrorResolver) List(context.Context) ([]tools.Tool, error) {
+	return nil, nil
+}
+
+func (r *countingErrorResolver) Resolve(context.Context, string) (tools.Tool, error) {
+	r.calls++
+	return nil, r.err
+}
+
+func TestRuntimeCachesNegativeResolveLookupsWithinWave(t *testing.T) {
+	t.Parallel()
+
+	feedback := &tools.ErrResolveFeedback{Message: "activate plugin first"}
+	res := &countingErrorResolver{err: feedback}
+	rt := NewRuntime(nil, res, nil)
+
+	assert.Nil(t, rt.Tool(t.Context(), "unknown_tool"))
+	assert.Nil(t, rt.Tool(t.Context(), "unknown_tool"))
+	out := rt.Call(t.Context(), content.ToolUse{ID: "c1", Name: "unknown_tool"})
+	assert.Nil(t, rt.Tool(t.Context(), "unknown_tool"))
+
+	assert.Equal(t, 1, res.calls)
+	assert.True(t, out.IsError)
+	assert.Equal(t, "activate plugin first", content.TextFromParts(out.Parts))
+}

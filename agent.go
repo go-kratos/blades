@@ -2,7 +2,9 @@ package blades
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/go-kratos/blades/compact"
 	"github.com/go-kratos/blades/event"
@@ -78,7 +80,8 @@ func (a *llmAgent) configurePlugins() error {
 		return err
 	}
 	a.plugins = compiled
-	return nil
+	_, err = a.mergeTools(a.tools, nil, plugin.CollectTools(a.plugins))
+	return err
 }
 
 func (a *llmAgent) featureEnabled(name string) bool {
@@ -109,7 +112,7 @@ func (a *llmAgent) Run(ctx context.Context, input <-chan event.Input) (<-chan ev
 	}
 	resolver := plugin.CollectResolver(a.resolver, runPlugins)
 	pluginTools := plugin.CollectTools(runPlugins)
-	allTools, err := resolveInitialTools(ctx, a.tools, resolver, pluginTools)
+	allTools, err := a.resolveInitialTools(ctx, a.tools, resolver, pluginTools)
 	if err != nil {
 		return nil, err
 	}
@@ -132,22 +135,67 @@ func (a *llmAgent) Run(ctx context.Context, input <-chan event.Input) (<-chan ev
 	return output, nil
 }
 
-func resolveInitialTools(
+func (a *llmAgent) resolveInitialTools(
 	ctx context.Context,
 	baseTools []tools.Tool,
 	resolver tools.Resolver,
 	pluginTools []tools.Tool,
 ) ([]tools.Tool, error) {
-	allTools := make([]tools.Tool, 0, len(baseTools)+len(pluginTools))
-	allTools = append(allTools, baseTools...)
+	var resolved []tools.Tool
 	if resolver != nil {
-		resolved, err := resolver.List(ctx)
+		var err error
+		resolved, err = resolver.List(ctx)
 		if err != nil {
 			return nil, err
 		}
-		allTools = append(allTools, resolved...)
 	}
-	allTools = append(allTools, pluginTools...)
+	return a.mergeTools(baseTools, resolved, pluginTools)
+}
+
+func (a *llmAgent) mergeTools(baseTools, resolvedTools, pluginTools []tools.Tool) ([]tools.Tool, error) {
+	total := len(baseTools) + len(resolvedTools) + len(pluginTools)
+	allTools := make([]tools.Tool, 0, total)
+	seen := make(map[string]string, total)
+	suggestNamespace := a != nil && !a.featureEnabled(plugin.FeatureToolNamespace)
+
+	add := func(list []tools.Tool, defaultSource string, defaultIsPlugin bool) error {
+		for _, t := range list {
+			if t == nil {
+				continue
+			}
+			name := strings.TrimSpace(t.Spec().Name)
+			if name == "" {
+				continue
+			}
+			src := defaultSource
+			isPlugin := defaultIsPlugin
+			if pluginName := plugin.ToolPluginName(t); pluginName != "" {
+				src = fmt.Sprintf("plugin %q", pluginName)
+				isPlugin = true
+			}
+			if prev, exists := seen[name]; exists {
+				if prev == src {
+					return fmt.Errorf("blades: duplicate tool %q in %s", name, src)
+				}
+				if suggestNamespace && (isPlugin || strings.HasPrefix(prev, "plugin ")) {
+					return fmt.Errorf("blades: duplicate tool %q between %s and %s (enable %s to namespace plugin tools)", name, prev, src, plugin.FeatureToolNamespace)
+				}
+				return fmt.Errorf("blades: duplicate tool %q between %s and %s", name, prev, src)
+			}
+			seen[name] = src
+			allTools = append(allTools, t)
+		}
+		return nil
+	}
+	if err := add(baseTools, "agent tools", false); err != nil {
+		return nil, err
+	}
+	if err := add(resolvedTools, "resolver", false); err != nil {
+		return nil, err
+	}
+	if err := add(pluginTools, "plugin tools", true); err != nil {
+		return nil, err
+	}
 	return allTools, nil
 }
 
