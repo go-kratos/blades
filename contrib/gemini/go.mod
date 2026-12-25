@@ -3,7 +3,7 @@ module github.com/go-kratos/blades/contrib/gemini
 go 1.26.0
 
 require (
-	github.com/go-kratos/blades v0.0.0-20251104140906-5d72b556bf96
+	github.com/go-kratos/blades v0.10.0
 	google.golang.org/genai v1.26.0
 )
 

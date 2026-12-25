@@ -5,7 +5,7 @@ go 1.26.0
 replace github.com/go-kratos/blades => ../..
 
 require (
-	github.com/go-kratos/blades v0.0.0-20251104140906-5d72b556bf96
+	github.com/go-kratos/blades v0.10.0
 	github.com/google/jsonschema-go v0.3.0
 	github.com/modelcontextprotocol/go-sdk v1.0.0
 )

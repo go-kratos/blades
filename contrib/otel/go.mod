@@ -3,7 +3,7 @@ module github.com/go-kratos/blades/contrib/otel
 go 1.26.0
 
 require (
-	github.com/go-kratos/blades v0.0.0-20251104140906-5d72b556bf96
+	github.com/go-kratos/blades v0.10.0
 	go.opentelemetry.io/otel v1.38.0
 	go.opentelemetry.io/otel/trace v1.38.0
 )

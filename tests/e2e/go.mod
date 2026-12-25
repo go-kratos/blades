@@ -3,7 +3,7 @@ module github.com/go-kratos/blades/tests/e2e
 go 1.26.0
 
 require (
-	github.com/go-kratos/blades v0.5.0
+	github.com/go-kratos/blades v0.10.0
 	github.com/go-kratos/blades/contrib/anthropic v0.0.0
 	github.com/go-kratos/blades/contrib/openai v0.0.0
 	github.com/google/jsonschema-go v0.4.2
