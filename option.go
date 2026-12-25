@@ -4,6 +4,7 @@ import (
 	"github.com/go-kratos/blades/compact"
 	"github.com/go-kratos/blades/hook"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/skills"
@@ -42,11 +43,34 @@ func WithToolsResolver(r tools.Resolver) AgentOption {
 	}
 }
 
-// WithSkills adds reusable instructions that the model can load on demand.
-func WithSkills(skillList ...skills.Skill) AgentOption {
+// WithPlugins appends plugins in registration order. NewAgent and Fork compile
+// and validate them before the first run.
+func WithPlugins(plugins ...plugin.Plugin) AgentOption {
 	return func(a *llmAgent) {
-		a.skills = append(a.skills, skillList...)
+		a.plugins = append(a.plugins, plugins...)
 	}
+}
+
+var agentFeatures = []model.FeatureSpec{
+	plugin.ToolNamespaceFeatureSpec,
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
+}
+
+// WithFeatures sets the agent's feature gates. Configure provider gates
+// separately to enable the corresponding request encoding.
+func WithFeatures(gates map[string]bool) AgentOption {
+	return func(a *llmAgent) {
+		a.features = model.NewFeatures(gates, agentFeatures...)
+	}
+}
+
+// WithSkills registers the supplied skills through the default skills plugin.
+func WithSkills(skillList ...skills.Skill) AgentOption {
+	if len(skillList) == 0 {
+		return func(*llmAgent) {}
+	}
+	return WithPlugins(skills.NewPlugin(skillList))
 }
 
 // WithPolicy sets the tool invocation policy.

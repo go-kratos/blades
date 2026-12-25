@@ -2,50 +2,85 @@ package blades
 
 import (
 	"context"
+	"slices"
 
 	"github.com/go-kratos/blades/compact"
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
 	"github.com/go-kratos/blades/prompt"
 	"github.com/go-kratos/blades/session"
-	"github.com/go-kratos/blades/skills"
 	"github.com/go-kratos/blades/tools"
 )
 
 type contextBuilder struct {
-	agent    *llmAgent
-	sess     session.Session
-	allTools []tools.Tool
-	skills   *skills.Runtime
+	agent       *llmAgent
+	sess        session.Session
+	plugins     []plugin.Plugin
+	pluginTools []tools.Tool
+	resolver    tools.Resolver
+	allTools    []tools.Tool
+}
+
+func (b contextBuilder) withDefaults() contextBuilder {
+	if b.plugins == nil {
+		b.plugins = b.agent.plugins
+	}
+	if b.resolver == nil {
+		b.resolver = plugin.CollectResolver(b.agent.resolver, b.plugins)
+	}
+	if b.pluginTools == nil {
+		b.pluginTools = plugin.CollectTools(b.plugins)
+	}
+	return b
 }
 
 func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
+	b = b.withDefaults()
+	allTools, err := b.resolveAllTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	req, _, err := b.buildTurn(ctx, allTools)
+	return req, err
+}
+
+func (b contextBuilder) buildTurn(ctx context.Context, allTools []tools.Tool) (*model.Request, plugin.TurnPlan, error) {
+	b = b.withDefaults()
 	msgs, err := b.sess.Messages(ctx)
 	if err != nil {
-		return nil, err
+		return nil, plugin.TurnPlan{}, err
 	}
 
-	systemParts, err := buildSystemParts(ctx, b.agent.promptBuilders)
-	if err != nil {
-		return nil, err
+	promptBuilders := slices.Clone(b.agent.promptBuilders)
+	if len(b.plugins) > 0 {
+		promptBuilders = append(promptBuilders, plugin.SystemPromptSection(b.plugins))
 	}
-	if b.agent.skillToolset != nil {
-		if instruction := b.agent.skillToolset.Instruction(); instruction != "" {
-			systemParts = append(systemParts, content.Text{Text: instruction})
-		}
+	systemParts, err := buildSystemParts(ctx, promptBuilders)
+	if err != nil {
+		return nil, plugin.TurnPlan{}, err
 	}
 	system, err := prompt.JoinText(systemParts)
 	if err != nil {
-		return nil, err
+		return nil, plugin.TurnPlan{}, err
 	}
 
-	visibleTools := b.allTools
-	if b.skills != nil {
-		visibleTools = b.skills.DisclosureFromMessages(msgs).FilterTools(b.allTools)
+	preMsgs, err := plugin.InjectContext(ctx, b.plugins, msgs)
+	if err != nil {
+		return nil, plugin.TurnPlan{}, err
 	}
+	prePlan, err := plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
+		Messages: preMsgs,
+		Tools:    allTools,
+		Resolver: b.resolver,
+	})
+	if err != nil {
+		return nil, plugin.TurnPlan{}, err
+	}
+
 	req := &model.Request{
 		Model:    b.agent.provider.Name(),
-		Tools:    specsFromTools(visibleTools),
+		Tools:    specsFromTools(prePlan.Tools),
 		System:   system,
 		Messages: msgs,
 	}
@@ -55,21 +90,66 @@ func (b contextBuilder) Build(ctx context.Context) (*model.Request, error) {
 			Strict: true,
 		})
 	}
-	msgs, err = b.compactIfNeeded(ctx, req)
+	if b.agent.featureEnabled(model.FeaturePromptCache) && b.sess.ID() != "" {
+		req.Options = append(req.Options, model.CacheHint{Key: b.sess.ID()})
+	}
+
+	reqForCount := *req
+	reqForCount.Messages = preMsgs
+	compactedMsgs, compacted, err := b.compactIfNeeded(ctx, &reqForCount, msgs)
+	if err != nil {
+		return nil, plugin.TurnPlan{}, err
+	}
+
+	finalMsgs := preMsgs
+	finalPlan := prePlan
+	if compacted {
+		finalMsgs, err = plugin.InjectContext(ctx, b.plugins, compactedMsgs)
+		if err != nil {
+			return nil, plugin.TurnPlan{}, err
+		}
+		if len(b.plugins) > 0 {
+			finalPlan, err = plugin.PlanTurn(ctx, b.plugins, plugin.TurnContext{
+				Messages: finalMsgs,
+				Tools:    allTools,
+				Resolver: b.resolver,
+			})
+			if err != nil {
+				return nil, plugin.TurnPlan{}, err
+			}
+			req.Tools = specsFromTools(finalPlan.Tools)
+		}
+	}
+	req.Messages = finalMsgs
+	if len(finalPlan.Anchors.Anchors) > 0 {
+		req.Options = append(req.Options, finalPlan.Anchors)
+	}
+	return req, finalPlan, nil
+}
+
+func (b contextBuilder) resolveAllTools(ctx context.Context) ([]tools.Tool, error) {
+	b = b.withDefaults()
+	dyn, ok := b.resolver.(tools.DynamicResolver)
+	if !ok {
+		if b.allTools != nil {
+			return b.allTools, nil
+		}
+		return b.agent.resolveInitialTools(ctx, b.agent.tools, b.resolver, b.pluginTools)
+	}
+	resolved, err := dyn.ListTurn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	req.Messages = msgs
-	if b.skills != nil {
-		disclosure := b.skills.DisclosureFromMessages(msgs)
-		req.Tools = specsFromTools(disclosure.FilterTools(b.allTools))
-	}
-	return req, nil
+	return b.agent.mergeTools(b.agent.tools, resolved, b.pluginTools)
 }
 
-func (b contextBuilder) compactIfNeeded(ctx context.Context, req *model.Request) ([]*model.Message, error) {
+func (b contextBuilder) compactIfNeeded(
+	ctx context.Context,
+	reqForCount *model.Request,
+	rawMessages []*model.Message,
+) ([]*model.Message, bool, error) {
 	if b.agent.compactor == nil {
-		return req.Messages, nil
+		return rawMessages, false, nil
 	}
 	counter := b.agent.tokenCounter
 	if counter == nil {
@@ -77,18 +157,22 @@ func (b contextBuilder) compactIfNeeded(ctx context.Context, req *model.Request)
 	}
 	threshold := b.agent.contextWindow.Threshold()
 	if threshold > 0 {
-		count, err := counter.CountTokens(ctx, req)
+		count, err := counter.CountTokens(ctx, reqForCount)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if count.Total() <= threshold {
-			return req.Messages, nil
+			return rawMessages, false, nil
 		}
 	}
-	return b.agent.compactor.Compact(ctx, compact.Request{
-		Messages:     req.Messages,
+	compacted, err := b.agent.compactor.Compact(ctx, compact.Request{
+		Messages:     rawMessages,
 		TokenCounter: counter,
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	return compacted, true, nil
 }
 
 func buildSystemParts(ctx context.Context, builders []prompt.Builder) ([]content.Part, error) {

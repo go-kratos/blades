@@ -171,10 +171,11 @@ type ToolEnd struct {
     Name    string
     Parts   []content.Part
     IsError bool
+    State   any
 }
 ```
 
-`ToolStart` 只在默认 tool wave 实际调度某个工具调用时发出。Provider stream 中的 `content.ToolUse` 是 assistant message 的一部分，Loop 会收集它来决定是否进入 tool wave，但不会把它转换成 `ToolStart`，避免"模型提出调用"和"运行时开始处理"两类事件混淆。默认 Loop 不提供本地顺序/并行开关：同一 assistant message 中的 tool wave 固定按源顺序发出 `ToolStart`，实际 `Handle` 并发执行，`ToolEnd` 按完成顺序发出，而写回模型上下文的 `content.ToolResult` 仍保持 assistant 源顺序。若 provider 通过选项约束模型一次最多返回一个 tool use，这个 wave 自然退化为单工具调用。`ToolEnd.Parts` 直接复用 `tools.Result{Parts []content.Part}`，再包装为 `content.ToolResult` 写回模型上下文；若 policy deny / ask / error 在 `ToolStart` 后阻止了 `Tool.Handle`，对应 `ToolEnd` 会带 `IsError=true`。
+`ToolUse` 来自模型，`ToolStart` 由 Loop 在全部 `BeforeTool` 完成后按源顺序发出，表示该调用已进入本批次。所有 `ToolStart` 发出后，Loop 按 `tools.Ordered` 和 `tools.SerializeBy` 划分车道。同一车道按源顺序执行，车道间可以并发。`ToolEnd` 按完成顺序发出，写回模型上下文的 `content.ToolResult` 保留源顺序。`AfterTool` 处理后的 `Parts` 写入事件和模型消息，`State` 只交给事件消费者。若 policy deny / ask / error 在 `ToolStart` 后阻止了 `Tool.Handle`，对应 `ToolEnd` 会带 `IsError=true`。
 
 每个成功汇总且被全部 `AfterModel` hook 接受的 primary `model.Provider.Stream` 响应都必须输出一个 `AssistantMessageEnd`：
 
@@ -266,24 +267,11 @@ type Agent interface {
 单 turn 流程：
 
 1. 触发 `Hook.BeforeTurn`。interaction 首个 turn 的 `Input` 是 `Prompt` 或 idle `Steer`；纯工具续接 turn 的 `Input` 为 `nil`；active steering 续接 turn 的 `Input` 为合并后的 `Steer`。
-2. 将非 nil turn input 写入 Session，再构建本 turn 唯一一次 primary model call 的 `*model.Request`。内置 request 构建按以下有序 pipeline 执行——**先 compact 再 prompt**，两段产物在最后汇合：
-   ```
-   snapshot := session.Messages(ctx)            // 1. 全量原始消息（append-only 快照）
-   view     := compactor.Compact(ctx, compact.Request{Messages: snapshot, TokenCounter: counter})
-                                                // 2. 仅作用于 messages 段；
-                                                //    Compactor 自身决定短路 / 增量 / 迭代折叠
-   system   := prompt.Builder.Build(ctx)        // 3. 构建 system 段；memory.Recall 在此处发生
-   request  := &model.Request{
-       System:   systemTextFrom(system),        // memory 召回结果在 system 内
-       Messages: view,                          // compact 后的 Session 快照
-       Tools, Options,
-   }
-   ```
-   关键约束：Compactor 仅看 `Messages`、prompt builder 仅看 `System`，二者互不感知；预算分摊由应用层三段（System / Messages / Response）控制，core 不内置裁剪兜底。详见 [design-compact.md](design-compact.md) §与 Memory 的关系。
+2. 将非 nil turn input 写入 Session。刷新本轮工具，构建系统提示词，应用插件消息注入和 `PlanTurn`。若需要压缩，将原始消息快照交给 Compactor，再对压缩视图重新注入并规划。将最终工具定义和锚点写入 `model.Request`，为本轮工具调用保留对应的工具与 Resolver。详见[上下文构建流程](design-context-management.md)。
 3. 触发 `Hook.BeforeModel`，调用 `model.Provider.Stream(ctx, req)`。
 4. 消费 provider stream，将文本与思考增量转为 `event.Output`；多模态 part 和 tool use 保留在最终 assistant message 中，tool use 只用于触发 tool wave。
 5. 触发 `Hook.AfterModel`。
-6. 若存在 tool use，先按 assistant 源顺序触发 `Hook.BeforeTool` 完成输入改写；随后同一 assistant message 中的 tool wave 并发执行，并由 Agent Loop 在每次调用真正调度 / 完成时发出 `ToolStart` / `ToolEnd`；识别 `ErrLoopExit` / `ErrHandoff` sentinel，并记录到 `TurnEnd.Action`。是否允许模型一次返回多个 tool use 由 provider 选项控制。
+6. 若存在工具调用，按源顺序执行 `Hook.BeforeTool` 并发出本批次的 `ToolStart`。分车道执行策略检查和工具调用，按完成顺序执行 `Hook.AfterTool` 并发出 `ToolEnd`。按源顺序选取第一个 `ErrLoopExit` 或 `ErrHandoff` 对应的 `TurnEnd.Action`。
 7. 在全部 `ToolEnd` 之后输出被 `AfterModel` 接受的 response 对应的 `AssistantMessageEnd`。它位于 Session commit 之前，因此即使后续持久化失败，消费者仍能记录已经完成的 LLM usage。
 8. 将本 turn 的 `assistant` 消息与 tool wave 的 `tool` 结果消息合并为一个语义组，调用一次 `Session.Append(ctx, assistantMsg, toolMsg)`。
 9. 在 turn 边界非阻塞消费 input：`Steer` 合并后交给下一个 turn；`Prompt` 缓存为下一个 interaction 的 follow-up；`Abort` 结束当前 interaction；input channel close 不 abort 已开始的 interaction。
@@ -297,7 +285,8 @@ Hook 回调位置固定为六个生命周期边界：`BeforeModel` / `AfterModel
 
 - `WithHooks(...hook.Hook)`：观察和拦截 turn / model / tool 生命周期。
 - `WithPolicy(policy.Policy)`：裁决工具调用。
-- `WithCompact(compact.Compactor)`：在每次 request 构建前压缩 Session 快照。
+- `WithPlugins` / `WithFeatures`：注册插件并配置 Agent 的特性开关。
+- `WithCompact` / `WithContextWindow`：配置压缩策略及其触发阈值。
 - `WithPrompt(prompt.Builder)`：构建 system prompt。
 - `WithTools` / `WithToolsResolver`：配置静态或动态工具集。
 

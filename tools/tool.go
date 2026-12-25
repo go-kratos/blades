@@ -16,6 +16,10 @@ type Tool interface {
 // Result is the output of a tool invocation.
 type Result struct {
 	Parts []content.Part
+	// State is optional application output passed to AfterTool and ToolEnd.
+	// It is excluded from model messages and session history. The application
+	// owns serialization and persistence. Do not mutate it after returning.
+	State any
 }
 
 // TextResult creates a Result with a single text part.

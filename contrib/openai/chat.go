@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"strings"
 
 	"github.com/go-kratos/blades/content"
@@ -40,6 +41,8 @@ type ChatConfig struct {
 	// ToolInputJSONRepairer repairs malformed completed tool input before it is
 	// emitted. Nil disables repair.
 	ToolInputJSONRepairer jsonrepair.Repairer
+	// Features enables optional provider feature gates (all gates default to false).
+	Features map[string]bool
 }
 
 // ChatOption configures an OpenAI chat model provider.
@@ -97,6 +100,25 @@ func WithToolInputJSONRepairer(repairer jsonrepair.Repairer) ChatOption {
 	}
 }
 
+// WithChatFeatures configures feature gates on this Chat Completions provider instance.
+// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools.
+func WithChatFeatures(gates map[string]bool) ChatOption {
+	return func(c *ChatConfig) {
+		if len(gates) == 0 {
+			return
+		}
+		if c.Features == nil {
+			c.Features = make(map[string]bool, len(gates))
+		}
+		maps.Copy(c.Features, gates)
+	}
+}
+
+var chatFeatures = []model.FeatureSpec{
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
+}
+
 // NewChat constructs an OpenAI chat provider. The API key is read
 // from the SDK default environment variables unless WithAPIKey is used.
 func NewChat(modelName string, opts ...ChatOption) model.Provider {
@@ -112,17 +134,19 @@ func NewChat(modelName string, opts ...ChatOption) model.Provider {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &chatModel{
-		model:  modelName,
-		config: config,
-		client: openai.NewClient(sdkOpts...),
+		model:    modelName,
+		config:   config,
+		client:   openai.NewClient(sdkOpts...),
+		features: model.NewFeatures(config.Features, chatFeatures...),
 	}
 }
 
 // chatModel implements model.Provider for OpenAI-compatible chat models.
 type chatModel struct {
-	model  string
-	config ChatConfig
-	client openai.Client
+	model    string
+	config   ChatConfig
+	client   openai.Client
+	features model.Features
 }
 
 var _ model.Provider = (*chatModel)(nil)
@@ -182,7 +206,20 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 	if req == nil {
 		return openai.ChatCompletionNewParams{}, ErrChatRequestNil
 	}
-	toolParams, err := toTools(req.Tools)
+	mergedOpts := model.MergeOptions(m.config.ModelOptions, req.Options)
+
+	toolSpecs := req.Tools
+	var (
+		byMsgIndex map[int][]model.ResolvedToolAnchor
+		notice     string
+	)
+	if m.features.Enabled(model.FeatureInlineTools) {
+		anchorReq := *req
+		anchorReq.Options = mergedOpts
+		toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
+	}
+
+	toolParams, err := toTools(toolSpecs)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, err
 	}
@@ -216,7 +253,12 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 	if len(m.config.ExtraFields) > 0 {
 		params.SetExtraFields(m.config.ExtraFields)
 	}
-	applyModelOptions(&params, model.MergeOptions(m.config.ModelOptions, req.Options))
+	applyModelOptions(&params, mergedOpts)
+	if m.features.Enabled(model.FeaturePromptCache) {
+		if key := cacheKeyFromOptions(mergedOpts); key != "" {
+			params.PromptCacheKey = param.NewOpt(key)
+		}
+	}
 	if isStreaming {
 		params.StreamOptions = openai.ChatCompletionStreamOptionsParam{
 			IncludeUsage: openai.Bool(true),
@@ -225,8 +267,8 @@ func (m *chatModel) toChatCompletionParams(isStreaming bool, req *model.Request)
 	if req.System != "" {
 		params.Messages = append(params.Messages, openai.SystemMessage([]openai.ChatCompletionContentPartTextParam{{Text: req.System}}))
 	}
-	for _, msg := range req.Messages {
-		messages, err := m.toMessageParams(msg)
+	for idx, msg := range req.Messages {
+		messages, err := m.toMessageParamsWithAnchors(msg, byMsgIndex[idx], notice)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, err
 		}
@@ -279,6 +321,14 @@ func applyModelOptions(params *openai.ChatCompletionNewParams, opts []model.Opti
 }
 
 func (m *chatModel) toMessageParams(msg *model.Message) ([]openai.ChatCompletionMessageParamUnion, error) {
+	return m.toMessageParamsWithAnchors(msg, nil, "")
+}
+
+func (m *chatModel) toMessageParamsWithAnchors(
+	msg *model.Message,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+) ([]openai.ChatCompletionMessageParamUnion, error) {
 	if msg == nil {
 		return nil, nil
 	}
@@ -292,7 +342,7 @@ func (m *chatModel) toMessageParams(msg *model.Message) ([]openai.ChatCompletion
 	case model.RoleAssistant:
 		return []openai.ChatCompletionMessageParamUnion{toAssistantMessage(msg.Parts)}, nil
 	case model.RoleTool:
-		return m.toToolMessages(msg.Parts)
+		return m.toToolMessagesWithAnchors(msg.Parts, anchors, notice)
 	default:
 		parts, err := m.toContentParts(msg.Parts)
 		if err != nil {
@@ -304,7 +354,8 @@ func (m *chatModel) toMessageParams(msg *model.Message) ([]openai.ChatCompletion
 
 func toAssistantMessage(parts []content.Part) openai.ChatCompletionMessageParamUnion {
 	text := textFromParts(parts)
-	toolCalls := make([]openai.ChatCompletionMessageToolCallUnionParam, 0)
+	thinking := thinkingFromParts(parts)
+	var toolCalls []openai.ChatCompletionMessageToolCallUnionParam
 	for _, part := range parts {
 		if toolUse, ok := part.(content.ToolUse); ok {
 			toolCalls = append(toolCalls, openai.ChatCompletionMessageToolCallUnionParam{
@@ -318,22 +369,48 @@ func toAssistantMessage(parts []content.Part) openai.ChatCompletionMessageParamU
 			})
 		}
 	}
-	if len(toolCalls) == 0 {
+	if len(toolCalls) == 0 && thinking == "" {
 		return openai.AssistantMessage(text)
 	}
 	msg := openai.ChatCompletionAssistantMessageParam{ToolCalls: toolCalls}
 	if text != "" {
 		msg.Content = openai.ChatCompletionAssistantMessageParamContentUnion{OfString: openai.String(text)}
 	}
+	if thinking != "" {
+		msg.SetExtraFields(map[string]any{"reasoning_content": thinking})
+	}
 	return openai.ChatCompletionMessageParamUnion{OfAssistant: &msg}
 }
 
 func (m *chatModel) toToolMessages(parts []content.Part) ([]openai.ChatCompletionMessageParamUnion, error) {
+	return m.toToolMessagesWithAnchors(parts, nil, "")
+}
+
+func (m *chatModel) toToolMessagesWithAnchors(
+	parts []content.Part,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+) ([]openai.ChatCompletionMessageParamUnion, error) {
+	var anchorByCallID map[string]model.ResolvedToolAnchor
+	if len(anchors) > 0 {
+		anchorByCallID = make(map[string]model.ResolvedToolAnchor, len(anchors))
+		for _, a := range anchors {
+			anchorByCallID[a.AfterToolCallID] = a
+		}
+	}
 	var messages []openai.ChatCompletionMessageParamUnion
 	var userParts []content.Part
 	for _, part := range parts {
 		if result, ok := part.(content.ToolResult); ok {
-			messages = append(messages, openai.ToolMessage(textFromParts(result.Parts), result.ID))
+			contentText := textFromParts(result.Parts)
+			if anchor, anchored := anchorByCallID[result.ID]; anchored {
+				addedBlock, err := formatChatToolsAddedBlock(notice, anchor)
+				if err != nil {
+					return nil, err
+				}
+				contentText = model.AppendToolsAddedText(contentText, addedBlock)
+			}
+			messages = append(messages, openai.ToolMessage(contentText, result.ID))
 			continue
 		}
 		userParts = append(userParts, part)
@@ -440,6 +517,9 @@ func choiceToResponse(cc *openai.ChatCompletion, repairer jsonrepair.Repairer) (
 	}
 	for _, choice := range cc.Choices {
 		resp.StopReason = mapOpenAIStopReason(choice.FinishReason)
+		if reasoningContent := reasoningContentFromMessage(choice.Message); reasoningContent != "" {
+			resp.Message.Parts = append(resp.Message.Parts, content.Thinking{Text: reasoningContent})
+		}
 		if choice.Message.Content != "" {
 			resp.Message.Parts = append(resp.Message.Parts, content.Text{Text: choice.Message.Content})
 		}
@@ -570,6 +650,20 @@ func reasoningContentFromDelta(delta openai.ChatCompletionChunkChoiceDelta) stri
 	return ""
 }
 
+func reasoningContentFromMessage(msg openai.ChatCompletionMessage) string {
+	for _, name := range []string{"reasoning_content", "reasoning"} {
+		field, ok := msg.JSON.ExtraFields[name]
+		if !ok || field.Raw() == "" {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal([]byte(field.Raw()), &text); err == nil && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
 func mapOpenAIStopReason(reason string) model.StopReason {
 	switch reason {
 	case "tool_calls", "function_call":
@@ -588,6 +682,16 @@ func textFromParts(parts []content.Part) string {
 	for _, part := range parts {
 		switch v := part.(type) {
 		case content.Text:
+			b.WriteString(v.Text)
+		}
+	}
+	return b.String()
+}
+
+func thinkingFromParts(parts []content.Part) string {
+	var b strings.Builder
+	for _, part := range parts {
+		if v, ok := part.(content.Thinking); ok {
 			b.WriteString(v.Text)
 		}
 	}

@@ -216,7 +216,7 @@ func (Deny) BeforeTool(ctx context.Context, call *hook.ToolCall) error {
 ## 6. 并发与生命周期
 
 - Loop 保证同一生命周期方法的所有 hook 在单 goroutine 内顺序调用；指针入参（`*model.Request` 等）**仅在该方法返回前有效**，handler 不得保留到方法外（例如塞进异步队列）。
-- 默认并行 tool wave 只并发执行 `Tool.Handle`；`BeforeTool` 按 assistant 源顺序调用，`AfterTool` 在工具完成后回到 Agent Loop goroutine 串行调用。
+- `BeforeTool` 按 assistant 源顺序调用，车道规划使用改写后的参数。不同车道可并发执行 `Policy.Check` 和 `Tool.Handle`。`AfterTool` 在 Agent Loop goroutine 中按完成顺序串行调用。
 - Hook 不是 goroutine-safe：如果应用层在方法内部 fan-out，必须自己保证不并发触碰指针。
 - hook 回调收到与 Agent Loop 相同的 `ctx`；需要执行 I/O 或后台工作时应主动遵守 `ctx.Done()`。
 

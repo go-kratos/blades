@@ -1,6 +1,6 @@
 module github.com/go-kratos/blades/contrib/otel
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/go-kratos/blades v0.0.0-20251104140906-5d72b556bf96
@@ -9,6 +9,7 @@ require (
 )
 
 require (
+	github.com/go-kratos/feature v0.1.0 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/jsonschema-go v0.3.0 // indirect

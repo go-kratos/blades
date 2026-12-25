@@ -68,7 +68,7 @@ func (m *audioModel) buildAudioParams(req *model.Request) openai.AudioSpeechNewP
 	params := openai.AudioSpeechNewParams{
 		Input: promptFromMessages(req.Messages),
 		Model: m.model,
-		Voice: openai.AudioSpeechNewParamsVoice(m.config.Voice),
+		Voice: openai.AudioSpeechNewParamsVoiceUnion{OfString: param.NewOpt(m.config.Voice)},
 	}
 	if req.System != "" {
 		params.Instructions = param.NewOpt(req.System)

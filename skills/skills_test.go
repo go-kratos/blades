@@ -18,21 +18,24 @@ func TestFormatSkillsAsXMLEscapesCatalogValues(t *testing.T) {
 	t.Parallel()
 
 	skill, err := New(
-		Frontmatter{Name: "safe-name", Description: `Use when A < B & B > C`},
+		Frontmatter{Name: "safe-name", Description: `Use when user's "A" < B & B > C`},
 		"full instructions must not appear in the catalog",
 		Resources{},
 	)
 	require.NoError(t, err)
 
 	catalog := FormatSkillsAsXML([]Skill{skill})
-	assert.Contains(t, catalog, "Use when A &lt; B &amp; B &gt; C")
+	assert.Contains(t, catalog, `Use when user's "A" &lt; B &amp; B &gt; C`)
+	assert.NotContains(t, catalog, "&#39;")
+	assert.NotContains(t, catalog, "&#34;")
 	assert.NotContains(t, catalog, "full instructions")
 }
 
 func TestNewToolsetHandlesEmptyAndDuplicateSkills(t *testing.T) {
 	t.Parallel()
 
-	empty, err := NewToolset([]Skill{nil})
+	var newToolset func([]Skill) (*Toolset, error) = NewToolset
+	empty, err := newToolset([]Skill{nil})
 	require.NoError(t, err)
 	assert.Empty(t, empty.Tools())
 	assert.Empty(t, empty.Instruction())
@@ -353,4 +356,109 @@ func skillTestToolNames(toolList []tools.Tool) []string {
 		names = append(names, tool.Spec().Name)
 	}
 	return names
+}
+
+func TestDisclosureToolAnchorsTracksFirstUnlockingCallID(t *testing.T) {
+	t.Parallel()
+
+	sqlSkill, err := New(
+		Frontmatter{Name: "analytics", Description: "Run SQL analytics.", AllowedTools: "sql_*"},
+		"Use sql_query.",
+		Resources{},
+	)
+	require.NoError(t, err)
+	chartSkill, err := New(
+		Frontmatter{Name: "reporting", Description: "Render charts.", AllowedTools: "sql_query, chart_render"},
+		"Use chart_render.",
+		Resources{},
+	)
+	require.NoError(t, err)
+
+	toolset, err := NewToolset([]Skill{sqlSkill, chartSkill})
+	require.NoError(t, err)
+	runtime := toolset.NewRuntime()
+	allTools := append([]tools.Tool{
+		namedSkillTestTool("search"),
+		namedSkillTestTool("sql_query"),
+		namedSkillTestTool("chart_render"),
+	}, runtime.Tools()...)
+
+	loadSQL, err := runtime.Tools()[1].Handle(context.Background(), json.RawMessage(`{"name":"analytics"}`))
+	require.NoError(t, err)
+	loadChart, err := runtime.Tools()[1].Handle(context.Background(), json.RawMessage(`{"name":"reporting"}`))
+	require.NoError(t, err)
+
+	history := []*model.Message{
+		{
+			Role: model.RoleTool,
+			Parts: []content.Part{content.ToolResult{
+				ID: "call_1", Name: ToolLoadSkillName, Parts: loadSQL.Parts,
+			}},
+		},
+		{
+			Role: model.RoleTool,
+			Parts: []content.Part{content.ToolResult{
+				ID: "call_2", Name: ToolLoadSkillName, Parts: loadChart.Parts,
+			}},
+		},
+	}
+
+	disclosure := runtime.DisclosureFromMessages(history)
+	anchors := disclosure.ToolAnchors(allTools)
+	require.Len(t, anchors.Anchors, 2)
+	assert.Equal(t, model.ToolAnchor{
+		AfterToolCallID: "call_1",
+		ToolNames:       []string{"sql_query"},
+	}, anchors.Anchors[0])
+	assert.Equal(t, model.ToolAnchor{
+		AfterToolCallID: "call_2",
+		ToolNames:       []string{"chart_render"},
+	}, anchors.Anchors[1])
+}
+
+func TestSkillsPluginCustomNameAndToolNames(t *testing.T) {
+	t.Parallel()
+
+	skill, err := New(
+		Frontmatter{Name: "ops-runbook", Description: "Ops workflow.", AllowedTools: "kubectl_get"},
+		"Use kubectl_get.",
+		Resources{},
+	)
+	require.NoError(t, err)
+
+	assert.ErrorContains(t, NewPlugin([]Skill{skill}, WithName("  ")).Validate(), "plugin name must not be empty")
+	assert.ErrorContains(t, NewPlugin([]Skill{skill}, WithListToolName("dup"), WithLoadToolName("dup")).Validate(), "must be distinct")
+
+	p := NewPlugin(
+		[]Skill{skill},
+		WithName("ops-skills"),
+		WithListToolName("list_ops_skills"),
+		WithLoadToolName("load_ops_skill"),
+		WithLoadResourceToolName("load_ops_resource"),
+	)
+	require.NoError(t, p.Validate())
+	assert.Equal(t, "ops-skills", p.Name())
+	assert.Equal(t, "list_ops_skills", p.ListToolName())
+	assert.Equal(t, "load_ops_skill", p.LoadToolName())
+	assert.Equal(t, "load_ops_resource", p.LoadResourceToolName())
+	assert.Contains(t, p.Toolset().Instruction(), "Call load_ops_skill before using a relevant skill")
+
+	toolsList := p.Tools()
+	require.Len(t, toolsList, 3)
+	assert.Equal(t, "list_ops_skills", toolsList[0].Spec().Name)
+	assert.Equal(t, "load_ops_skill", toolsList[1].Spec().Name)
+	assert.Equal(t, "load_ops_resource", toolsList[2].Spec().Name)
+
+	const compileTimeInstruction = DefaultSystemInstruction
+	assert.NotEmpty(t, compileTimeInstruction)
+
+	pBase := NewPlugin([]Skill{skill})
+	pCustom := NewPlugin([]Skill{}, WithSystemInstruction("Custom skills guideline."))
+	merged, err := pBase.Merge(pCustom)
+	require.NoError(t, err)
+	assert.Contains(t, merged.(*Plugin).Toolset().Instruction(), "Custom skills guideline.")
+
+	pConflict := NewPlugin([]Skill{}, WithSystemInstruction("Conflicting skills guideline."))
+	_, err = merged.(*Plugin).Merge(pConflict)
+	assert.ErrorContains(t, err, "conflicting system instructions")
 }

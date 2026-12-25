@@ -76,15 +76,16 @@ func (EchoTool) Handle(ctx context.Context, input json.RawMessage) (*tools.Resul
 }
 ```
 
-工具调用批次由模型决定：如果 provider 返回多个 `content.ToolUse`，Agent Loop 会把这批调用并发执行；如果需要模型一次最多返回一个工具调用，应在 provider 构造时关闭并发工具调用（例如 OpenAI `parallel_tool_calls=false`、Claude `disable_parallel_tool_use=true`）。只需要保护工具内部资源时，推荐工具内部锁或资源池。
+工具调用批次由模型决定：如果 provider 返回多个 `content.ToolUse`，Agent Loop 默认把这批调用并发执行；如果需要模型一次最多返回一个工具调用，应在 provider 构造时关闭并发工具调用（例如 OpenAI `parallel_tool_calls=false`、Claude `disable_parallel_tool_use=true`）。当允许模型批量发出多个工具调用，但需要在框架层约束同批次调用间的顺序或同资源互斥时，可通过 `tools.ScheduledTool` 包装工具（`tools.Ordered(t)` 或 `tools.SerializeBy(t, "path")`，详见 [design-plugin.md](design-plugin.md) §2），该元数据仅用于运行时车道调度，绝不进入发往模型的 `ToolSpec` JSON Schema。
 
 ## 3. Result
 
-工具结果只包含多模态内容：
+工具结果包含模型可见的多模态内容和可选的应用状态。
 
 ```go
 type Result struct {
     Parts []content.Part
+    State any
 }
 ```
 
@@ -96,7 +97,7 @@ type Result struct {
 - 二进制、文件、URI 或 JSON 结果使用 `content.DataPart` / `content.FilePart` / `content.FileRefPart`，并通过 MIME 表达格式。
 - provider 可校验的思考内容使用 `content.Thinking`。
 
-`tools/` 不定义统一元数据字段。业务标识、审计字段和展示数据应由应用层结构或调用上下文承载。
+`Result.State` 由应用定义，例如已验证的卡片。Loop 将它交给 `AfterTool`，再把最终值放入 `event.ToolEnd.State`。只有 `Parts` 进入模型消息和 Session。宿主负责状态的序列化和持久化。工具返回后不得再修改交出的状态。
 
 ## 4. 可选过滤器
 
@@ -148,9 +149,17 @@ type Resolver interface {
     List(ctx context.Context) ([]Tool, error)
     Resolve(ctx context.Context, name string) (Tool, error)
 }
+
+// DynamicResolver 是可选扩展接口：可见工具集在单次 Agent.Run 的多个 turn 间动态变化时实现。
+type DynamicResolver interface {
+    Resolver
+    ListTurn(ctx context.Context) ([]Tool, error)
+}
 ```
 
-`List` 返回当前运行时可见工具集合；`Resolve` 按名称解析单个工具。解析失败应返回普通 Go error，由调用侧使用 `errors.Is` / `errors.As` 判断。静态工具通常直接通过根包 `WithTools` 注入；MCP、registry 等动态来源可以提供自己的 `Resolver` 并通过 `WithToolsResolver` 接入。
+`Agent.Run` 启动时先调用 `List`。若只配置静态 Resolver，各轮复用初始列表。若组合的 Resolver 中有 `DynamicResolver`，每轮请求构建时会刷新整个组合，对动态成员调用 `ListTurn(ctx)`，对静态成员调用 `List(ctx)`。激活器托管的 Resolver 则按[插件激活流程](design-plugin.md)延迟列举。
+
+`Resolve` 按名称解析单个工具。当模型提前调用尚未激活的延迟工具时，`Resolve` 可返回 `&tools.ErrResolveFeedback{Message: "..."}`（通过 `tools.IsResolveFeedback(err)` 识别）：默认执行器会将其透传为 `IsError: true` 的工具结果消息（替代通用的 `"tool not found: <name>"`），以便模型按指引先调用激活工具。其它解析失败仍回退为通用 `"tool not found"`。静态工具通常直接通过根包 `WithTools` 注入；MCP、registry 等动态来源可以提供自己的 `Resolver` / `DynamicResolver` 并通过 `WithToolsResolver` 接入。
 
 `ToolFilter`（见第 4 节）与 `Resolver` 组合即可表达"按 policy / 模型能力裁剪运行时可见工具"的诉求。
 
@@ -204,13 +213,13 @@ func (e *ErrHandoff) Error() string { return "tools: handoff to " + e.Agent }
 
 `tools/` 不决定工具何时执行、是否并发、如何取消、如何把结果写回 provider 消息。当前 v1 的默认编排由根包 `llmAgent` 内部的 tool wave 完成；它不是公开可替换的 `ToolExecutor` 接口。需要完全改写编排语义时，应实现一个自定义 `blades.Agent`。
 
-工具批次是否出现多个调用由模型/provider 决定，不由本地 `tools` 包配置。默认 Loop 对同一 assistant message 中的 tool wave 采用固定语义：`ToolStart` 按 assistant 源顺序发出，实际 `Handle` 并发执行，`ToolEnd` 按完成顺序发出，全部 `ToolEnd` 之后输出 call-local `AssistantMessageEnd`，再输出对应 `TurnEnd`；`content.ToolResult` 按 assistant 源顺序写回 Session。多个工具同时返回控制信号时，`TurnEnd.Action` 取 assistant 源顺序的第一个 action，保证确定性。
+工具批次是否出现多个调用由模型/provider 决定，不由本地 `tools` 包配置。默认 Loop 对同一 assistant message 中的 tool wave 采用车道并发语义：`ToolStart` 按 assistant 源顺序发出，实际 `Handle` 默认各自独立车道并发执行（若工具通过 `tools.Ordered` 或 `tools.SerializeBy` 声明了顺序/同资源互斥调度，则同车道内按源顺序串行、不同车道间并发），`ToolEnd` 按完成顺序发出，全部 `ToolEnd` 之后输出 call-local `AssistantMessageEnd`，再输出对应 `TurnEnd`；`content.ToolResult` 按 assistant 源顺序写回 Session。多个工具同时返回控制信号时，`TurnEnd.Action` 取 assistant 源顺序的第一个 action，保证确定性。
 
 默认 tool wave 负责：
 
-- 通过 Agent 持有的静态 `tools.Tool` 列表和可选 `tools.Resolver` 查找工具。
-- 执行 policy 检查；工具暴露集合的裁剪由应用在 `WithTools` / `WithToolsResolver` 前完成，或通过 resolver 包装实现。
-- 在调用 `Tool.Handle` 之前，通过 `tools.NewContext(ctx, tc)` 注入当前 `ToolContext`（携带本次 tool call 的 `ID` 与 `Spec`，其中 `Spec().Name` 与同源 `event.ToolStart`/`event.ToolEnd.Name` 字段对齐）。
+- 使用本轮 `plugin.TurnPlan` 中的工具列表和 Resolver 查找工具。`BeforeModel` 对 `Request.Tools` 的改写不会改变执行计划。
+- 在各车道内执行 Policy 检查。`SerializeBy` 使用 `BeforeTool` 改写后的参数，后续 `policy.Modify` 不会触发重新分组。
+- 在调用 `Tool.Handle` 之前，通过 `tools.NewContext(ctx, tc)` 注入当前 `ToolContext`（携带本次 tool call 的 `ID` 与 `Spec`，`Spec().Name` 是解析后的工具名，`ToolStart` 和 `ToolEnd` 保留模型调用时的名称）。
 - 调用 `Tool.Handle`。
 - 识别 sentinel error（`ErrLoopExit` / `ErrHandoff`），记录到本 turn 的 `TurnEnd.Action`，并在需要时为模型 tool-message 合成默认成功 payload。
 - 在 `Hook.AfterTool` 有机会改写 `Result.Parts` 后，将结果转换为 `event.ToolEnd`，并把同一份 parts 包装成 `content.ToolResult` 写回 provider 上下文；provider 原生多模态编码留给后续迭代。

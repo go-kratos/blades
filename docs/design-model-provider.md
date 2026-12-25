@@ -94,6 +94,27 @@ type EmbeddingProvider interface {
 
 后续如需 Rerank / Vision / Audio / Realtime，按同样形态新增独立接口，不混入 `Provider`。
 
+### 3.1 Provider Middleware 与出站请求转换
+
+横切传输逻辑（如重试、限流、签名）与协议载荷物化（如将消息中的外部引用 `content.FilePart` 下载转换为内联 `content.DataPart`）通过 `model.Middleware` 装饰 `Provider`，而不混入 `plugin/` 或 Agent Loop：
+
+```go
+type Middleware func(Provider) Provider
+
+type RequestTransformer interface {
+    TransformRequest(ctx context.Context, req *Request) (*Request, error)
+}
+
+type RequestTransformerFunc func(ctx context.Context, req *Request) (*Request, error)
+
+func Chain(p Provider, middlewares ...Middleware) Provider
+func TransformRequest(transformer RequestTransformer) Middleware
+func TransformRequestFunc(fn RequestTransformerFunc) Middleware
+```
+
+- `Chain(p, m1, m2)` 按外层到内层顺序包裹 `p`：请求先经过 `m1` 再经过 `m2`，最后进入底层 `p`。
+- `TransformRequest` / `TransformRequestFunc` 同时作用于 `Generate` 与 `Stream`（包括主循环流式调用和 `compact.NewModelSummarizer` 等同步调用）。输入 `Request` 及 `Messages` 视为只读，未修改时原样返回，改写时仅浅拷贝受影响字段；在 Agent Loop 中它天然位于压缩与 `BeforeModel` 之后，`AfterModel` 与 `Session` 历史均保持转换前的轻量请求形态。转换返回错误或 `nil` 请求时直接中止，不调用底层 `Provider`。
+
 ## 4. Request
 
 `Request` 是一次 provider 调用的完整输入：
@@ -103,7 +124,7 @@ type Request struct {
     Model    string     // model identifier, may differ from Provider.Name()
     System   string     // top-level system instruction; empty means none
     Messages []*Message // conversation history (user / assistant / tool)
-    Tools    []ToolSpec // tool schemas exposed to the model
+    Tools    []tools.ToolSpec // tool schemas exposed to the model
     Options  []Option   // provider hints; adapters apply what they understand
 }
 ```
@@ -130,6 +151,22 @@ type Option interface { option() }
 type CacheHint struct {
     Scope CacheScope    // System | Message | Tool
     TTL   time.Duration // 0 = provider default
+    Key   string        // optional sticky cache routing key (e.g. OpenAI prompt_cache_key)
+}
+
+// ToolAnchor associates a batch of tools in Request.Tools with the ToolResult
+// call ID that introduced them.
+type ToolAnchor struct {
+    AfterToolCallID string
+    ToolNames       []string
+    Instructions    string
+}
+
+// ToolAnchors hints that newly disclosed tools may be declared inline inside
+// the message stream rather than mutating top-level tools[], preserving cached prefixes.
+type ToolAnchors struct {
+    Anchors []ToolAnchor
+    Notice  string
 }
 
 // ReasoningEffort tunes thinking depth on reasoning models
@@ -160,6 +197,7 @@ type ParallelToolCalls struct {
 }
 
 func (CacheHint) option()          {}
+func (ToolAnchors) option()        {}
 func (ReasoningEffort) option()    {}
 func (ResponseFormat) option()     {}
 func (Sampling) option()           {}
@@ -172,7 +210,8 @@ adapter 构造采用 **Functional Options（`WithXxx`）** 风格表达默认值
 
 ```go
 // adapter 级默认值：通过 provider 构造 options 设置
-m := openai.NewModel("gpt-4o",
+m := openai.NewChat("gpt-4o",
+    openai.WithChatFeatures(map[string]bool{model.FeaturePromptCache: true}),
     openai.WithParallelToolCalls(false),
 )
 
@@ -180,7 +219,7 @@ m := openai.NewModel("gpt-4o",
 req := &model.Request{
     System: "you are a helpful assistant",
     Options: []model.Option{
-        model.CacheHint{Scope: model.CacheScopeSystem, TTL: 5 * time.Minute},
+        model.CacheHint{Key: "session-42"},
         model.ParallelToolCalls{Enabled: true}, // 覆盖 adapter 默认 false
     },
 }
@@ -201,6 +240,25 @@ req := &model.Request{
 
 - `Request` 不含 stream 开关；是否流式由调用方法决定。
 - `Request` 不含 stream/temperature/max_tokens 等顶层字段；采样参数走 `Options` 中的 `Sampling`，保持顶层稳定。
+- `Request.Tools` 包含本轮向模型披露的工具。启用内联声明后，`model.ResolveToolAnchors(req)` 按调用 ID 匹配历史中的 `ToolUse` 和 `ToolResult`，将工具划分为顶层基线和增量批次。同一工具只看首次声明的锚点。若该锚点缺失，工具保留在顶层，其他有效锚点仍可使用。若基线将为空，则全部工具放在顶层。
+
+### 4.2 Provider Feature Gates
+
+Agent 和 Provider 分别通过 `model.NewFeatures` 创建实例级 `model.Features`，标准开关默认关闭，未注册的开关会被忽略。可以用 `model.ParseFeatureGates("PromptCache=true,InlineTools=true")` 解析配置，将同一份 map 分别传给 `blades.WithFeatures` 和 Provider 的 `With*Features`。
+
+| 开关 | Agent | Provider |
+| --- | --- | --- |
+| `model.FeaturePromptCache` | 将非空 Session ID 写入 `model.CacheHint.Key` | OpenAI 设置 `prompt_cache_key`，Anthropic 设置 `cache_control` |
+| `model.FeatureInlineTools` | 启用 `activator.WithAnchorInstructions(true)` 时，激活结果省略已放到锚点的指令 | 按下表的默认格式声明增量工具 |
+| `plugin.FeatureToolNamespace` | 为插件工具名加前缀并修复可唯一匹配的调用 | 忽略 |
+
+| Provider | `InlineTools=true` 时的默认格式 | 显式模式 |
+| --- | --- | --- |
+| OpenAI Chat | `tools_added` | 仅通过 `openai.WithChatFeatures` 设置开关 |
+| OpenAI Responses | `additional_tools` | `openai.WithResponsesToolAnchoring` 支持 `additional_tools`、`tool_search`、`tools_added`、`off` |
+| Anthropic Messages | `tool_addition` | `anthropic.WithToolAnchoring` 支持 `tool_addition`、`tools_added`、`off` |
+
+显式指定支持的模式会覆盖 Provider 的 `InlineTools` 开关，`off` 强制发送完整顶层工具列表。`tools_added` 将工具定义附在对应工具结果的文本中。各模式的请求格式见 [OpenAI](../contrib/openai/README.md) 和 [Anthropic](../contrib/anthropic/README.md) 文档。接入示例见 [contrib/PROVIDERS.md](../contrib/PROVIDERS.md)。
 
 ## 5. Response 与 Chunk
 
@@ -397,10 +455,13 @@ Options 处理：
 
 | Option | OpenAI 映射 |
 |--------|------------|
-| `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop` |
-| `ResponseFormat` | `response_format`（`json_schema` / `json_object`） |
-| `ReasoningEffort` | `reasoning_effort`（仅 o-series 模型） |
-| `CacheHint` | 忽略（OpenAI 自动缓存，无显式开关）；或映射到 `prompt_cache_key`（如启用） |
+| `Sampling` | `temperature` / `top_p` / `max_completion_tokens` / `stop` |
+| `ResponseFormat` | Schema 非空时设置 `response_format.json_schema` |
+| `ReasoningEffort` | `Level` 非空时写入 `reasoning_effort` |
+| `CacheHint` | 默认忽略；开启 `FeaturePromptCache` 且 `CacheHint.Key != ""` 时映射为 `prompt_cache_key` |
+| `ToolAnchors` | 默认忽略；开启 `FeatureInlineTools` 时保留 `baseline` 为顶层 `tools[]`，并在锚定 `role=tool` 消息追加 `<tools_added>` |
+
+Chat 将响应和流式增量中的 `reasoning_content` 或 `reasoning` 转为 `content.Thinking`，回放 assistant 消息时写入 `reasoning_content`。
 
 text 增量：`delta.content` → `content.Text{Text: chunk}`。tool_call 增量：按 `tool_calls[].index` / `id` 累加 `arguments`。
 
@@ -422,17 +483,17 @@ Options 处理：
 
 | Option | Anthropic 映射 |
 |--------|---------------|
-| `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop_sequences` |
-| `CacheHint{Scope:System}` | 在 `system[0]` 上加 `cache_control: {type:"ephemeral"}` |
-| `CacheHint{Scope:Tools}` | 在 `tools[last]` 上加 `cache_control: {type:"ephemeral"}` |
-| `ReasoningEffort` | `thinking: {type:"enabled", budget_tokens: ...}` |
-| `ResponseFormat` | 当前无原生支持，adapter 可选退化为 prompt 注入或忽略 |
+| `Sampling` | `temperature` / `top_p` / `max_tokens` / `stop_sequences`。`max_tokens` 默认 4096，可由正数 `WithMaxOutputTokens` 设置，请求中的正数 `Sampling.MaxTokens` 优先 |
+| `CacheHint` | 开启 `FeaturePromptCache` 或 `Config.CacheControl` 时，分别在最后一个 system、工具、消息内容块添加缓存断点。可按 `CacheScopeSystem`、`CacheScopeTool`、`CacheScopeMessage` 指定 TTL，映射为 `5m` 或 `1h` |
+| `ToolAnchors` | `tool_addition` 模式在锚定结果后插入系统消息并追加 `anthropic-beta: inline-tools-2026-09-15`。若锚点后紧接非 assistant 消息，整个请求回退到顶层工具。若新增消息位于末尾，缓存尾断点移到最后一个新增块。`tools_added` 模式直接追加到 `tool_result` 文本 |
+| `ReasoningEffort` | 当前适配器忽略该选项，可通过 `Config.Thinking` 配置 |
+| `ResponseFormat` | 当前适配器忽略该选项 |
 
 `content_block_delta` 中的 `text_delta` → `content.Text{Text: delta}`；`input_json_delta` 按 block index 累加到对应 `content.ToolUse.Input`。
 
 ## 11. 实现职责边界
 
-`model/` 只定义协议和最小 helper（`Collect`、`MergeOptions`）。以下能力由 provider adapter 或上层组合实现，不进入协议字段：
+`model/` 只定义协议和最小组合 helper（`Collect`、`MergeOptions`、`Chain`、`TransformRequest`）。以下能力由 provider adapter 或 `Middleware` 组合实现，不进入协议字段：
 
 - 网络重试、限速、熔断与 provider fallback。
 - token 编码器加载与缓存。

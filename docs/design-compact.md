@@ -57,12 +57,12 @@ type Request struct {
 
 ## 内置实现
 
+当前实现提供 `NewWindow(opts ...WindowOption)`、`NewSummarize(opts ...SummarizeOption)`、`Chain` 和 `NewModelSummarizer`。以下分块摘要、工具结果预算和增量状态是设计草案。当前 Agent 的压缩触发条件见[触发时机](#触发时机)。
+
 ```go
-func NewWindow(opts ...Option) Compactor
+func NewWindow(opts ...WindowOption) Compactor
 
-func NewBlockSummarize(opts ...Option) Compactor
-
-func NewToolResultBudget(budget int64) Compactor
+func NewSummarize(opts ...SummarizeOption) Compactor
 
 func Chain(cs ...Compactor) Compactor
 
@@ -77,7 +77,6 @@ func NewModelSummarizer(provider model.Provider, opts ...SummarizerOption) Summa
 c := compact.NewWindow(
     compact.WithMaxMessages(100),
     compact.WithMaxTokens(32_000),
-    compact.WithTokenCounter(tokens),
 )
 ```
 
@@ -88,7 +87,7 @@ c := compact.NewWindow(
 - 当裁剪导致首条变成悬挂 tool 结果时，再额外丢弃这条 tool 结果。
 - 空输入直接返回空输出，无错误。
 
-### BlockSummarize
+### BlockSummarize（planned）
 
 `NewBlockSummarize` 将"过早的历史"折叠为多个 rolling summary block，最近 N 条消息保持原样。摘要能力通过 `Summarizer` 注入，常见用法是用 `NewModelSummarizer` 做 provider-direct 摘要调用：
 
@@ -123,13 +122,12 @@ c := compact.NewBlockSummarize(
 
 ### Chain
 
-`NewChain` 顺序执行多个 `Compactor`，前一个的输出作为后一个的输入：
+`Chain` 顺序执行多个 `Compactor`，前一个的输出作为后一个的输入：
 
 ```go
-c := compact.NewChain(
-    compact.NewToolResultBudget(64*1024),
+c := compact.Chain(
     compact.NewWindow(compact.WithMaxMessages(80)),
-    compact.NewBlockSummarize(compact.WithSummarizer(compact.NewModelSummarizer(summaryModel))),
+    compact.NewSummarize(compact.WithSummarizer(compact.NewModelSummarizer(summaryModel))),
 )
 
 msgs, err := c.Compact(ctx, compact.Request{Messages: original, TokenCounter: counter})
@@ -204,21 +202,12 @@ for {
 
 ## 触发时机
 
-Compactor 的调用点位于 Agent Loop 的请求构造阶段，遵循**"Loop 无条件调用、Compactor 自适应"**契约：
+默认 Agent 的 `contextBuilder` 在构建本轮请求时决定是否调用 Compactor。未配置 `blades.WithCompact` 时跳过压缩。
 
-1. **Loop 无条件调用**：每个 turn 构建其唯一的 primary `*model.Request` 之前，Loop 都调用一次 `compactor.Compact(ctx, compact.Request{Messages: snapshot, TokenCounter: counter})`（hint 通过 `compact.WithHint(ctx, ...)` 注入 ctx）。Loop 不再判断"是否到了该压缩的时机"。
-2. **Compactor 自适应短路**：
-   - `Window` / `ToolResultBudget` 等纯函数策略在已经低于预算时直接 `return msgs, nil` 零成本透传。
-   - `Summarize` 等带状态策略读取 `Session.State()` 中的 rolling summary 键（`__compact_summary_offset__` / `__compact_summary_content__`），仅当未摘要部分增长跨过阈值时才调用 LLM；其余调用直接拼接已有摘要 + 增量原文返回。
-3. **provider 硬错误边界**：当前默认 Loop 不隐藏 context-too-long retry；错误结束本 turn。自定义 runtime 可以通过 `compact.WithHint(ctx, HintShrink)` 构建严格单调下降的 retry view，但新的 `Provider.Stream` 尝试必须开启新 turn。
-4. **应用层显式整理**：`/compact` 命令、TTL 触发等由应用层主动调用 `Compactor` 或 `Memory` API 完成，与 Loop 路径解耦。Compactor 自身只关心"按预算压"。
-5. **工具结果裁剪**：`compact.NewToolResultBudget(maxBytes)` 作为 Chain 中的一个阶段，统一受上述流程驱动，不需要在 Loop 中做特化分支。
-
-落地规则：
-
-- compact 输出仅用于本次 `*model.Request.Messages`；
-- **不写回 Session**：Session 严格 view-only（参见 [design-session.md](design-session.md) §4）；Compactor 的 rolling state 通过 `Session.State()` 私有 key 持久化，与协议历史正交；
-- 下个 turn 重新调用 compact，仍由 Compactor 自身决定是短路透传还是重新计算（Summarize 借助 rolling summary 复用，避免重复 LLM 调用）。
+1. 先构建系统提示词，注入插件上下文并规划可见工具。
+2. 当 `model.ContextWindow.Threshold()` 为正时，仅在请求估算值超过阈值后调用 Compactor。阈值为零时每轮都调用。
+3. Compactor 接收原始 Session 消息快照和计数器。压缩完成后，Agent 在返回的消息上重新执行上下文注入和工具规划，避免重复注入并移除失效的披露状态。
+4. 压缩结果仅用于本轮请求。下轮从 Session 重新构建请求并判断是否压缩。详见[上下文构建流程](design-context-management.md)。
 
 ## 与 Memory 的关系
 
@@ -227,18 +216,7 @@ Memory（`memory.Memory`，参见 [design-memory.md](design-memory.md)）和 Com
 - **作用域不同**：
   - Memory 召回结果通过 `prompt.Memory` section 进入 `*model.Request.System`（system 段是 prompt builder 的产物）。
   - Compactor 的输入与输出都只是 `[]*model.Message`，对应 `*model.Request.Messages`。
-- **调用顺序（在请求构造阶段）**：
-  ```
-  snapshot := session.Messages(ctx)              // 1. 全量原始消息
-  view     := compactor.Compact(ctx, compact.Request{Messages: snapshot, TokenCounter: counter}) // 2. 仅作用于 Messages 段
-  system   := prompt.Builder.Build(ctx)          // 3. memory.Recall 在此处发生
-  request  := &model.Request{
-      System:   systemTextFrom(system),
-      Messages: view + turnLocalPending,
-      Tools, Options,
-  }
-  ```
-  Compactor 不读 `system`，prompt builder 也不读 `view`；二者在 Agent Loop 的请求构造阶段汇合，但不互相依赖。
+- Agent 构建 `System` 时调用 `memory.Recall`，随后估算含 `System`、消息和工具定义的请求大小。只有消息快照会传给 Compactor。
 - **Compactor 不会再次裁剪 Memory**：召回结果在 system 段中保留原样，不进入 Compact 输入；意味着 memory section 自身的体量控制（`memory.Query.Limit`、应用层在 section 内做 token 估算）必须由 memory / 应用层负责，不会因 compact 兜底而被掩盖。
 - **预算分摊建议**：Provider 的上下文上限 = `SystemBudget` + `MessagesBudget` + `ResponseReserve`。
   - `SystemBudget` 涵盖系统指令 + memory 召回 + 其他静态 prompt 段；超限由 prompt 层自己处理。
@@ -278,7 +256,7 @@ Memory（`memory.Memory`，参见 [design-memory.md](design-memory.md)）和 Com
 2. **TokenCounter 语义统一**：完整 request 计数和 compact message view 计数都复用 `model.TokenCounter`；compact 内部只传 `model.Request{Messages: msgs}`，避免维护第二套 token 接口。默认 Agent 会把当前 counter 显式放进 `compact.Request`，因此 compact 与 root budget 默认使用同一套计数语义。
 3. **摘要器以 `Summarizer` 注入，provider-direct helper 可选**：`compact.Summarizer` 是压缩层接口；`NewModelSummarizer` 直接调用 `model.Provider.Generate`，不 fork Agent、不执行工具、不递归 compact。
 4. **状态可选**：无 Session = 等价无状态调用；有 Session = 借助 `State()` 做增量摘要。compact 不暴露独立的状态接口。
-5. **Loop 无条件调用、Compactor 自适应**：compact 实现不感知"是否到该压"，由策略自身决定短路或工作；Loop 不写"判断阈值再触发"分支，避免重复实现与漂移。
+5. **压缩触发**由 Agent 的上下文窗口决定，Compactor 可按自身约束直接返回原消息。
 6. **配对完整性是 compact 自身责任**：不外推到 provider adapter，避免重复实现。
 7. **增量基于 Session append-only**：消息下标稳定 ⇒ 单 `offset` 即可表达"已压缩边界"；不需要消息 ID 或内容指纹。无 Session 时退化为无状态全量计算。
 8. **内部迭代不扩大 turn**：单次 `Compact` 调用内部循环折叠到预算/无可压区/安全阀；provider-level retry 不得隐藏在同一 turn，`HintShrink` 可由自定义 runtime 用于下一个 retry turn。

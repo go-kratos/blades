@@ -15,26 +15,40 @@ import (
 // Result is the normalized outcome of one tool invocation.
 type Result struct {
 	content.ToolResult
+	State  any
 	Err    error
 	Action event.Action
+}
+
+type cachedLookup struct {
+	tool tools.Tool
+	err  error
 }
 
 // Runtime normalizes tool invocation details without owning Agent Loop events.
 type Runtime struct {
 	mu       *sync.Mutex
 	tools    map[string]tools.Tool
+	resolved map[string]cachedLookup
 	resolver tools.Resolver
 	policy   policy.Policy
 }
 
 // NewRuntime creates a tool execution runtime for a resolved tool set.
 func NewRuntime(allTools []tools.Tool, resolver tools.Resolver, p policy.Policy) Runtime {
-	return Runtime{mu: &sync.Mutex{}, tools: toolsByName(allTools), resolver: resolver, policy: p}
+	return Runtime{
+		mu:       &sync.Mutex{},
+		tools:    toolsByName(allTools),
+		resolved: make(map[string]cachedLookup),
+		resolver: resolver,
+		policy:   p,
+	}
 }
 
 // Tool returns a resolved tool by name.
 func (r Runtime) Tool(ctx context.Context, name string) tools.Tool {
-	return r.resolveTool(ctx, name)
+	tool, _ := r.resolveTool(ctx, name)
+	return tool
 }
 
 // Call executes one tool call with policy checks and normalized errors.
@@ -67,32 +81,47 @@ func toolsByName(allTools []tools.Tool) map[string]tools.Tool {
 	return toolMap
 }
 
-func (r Runtime) resolveTool(ctx context.Context, name string) tools.Tool {
+func (r Runtime) resolveTool(ctx context.Context, name string) (tools.Tool, error) {
 	r.mu.Lock()
-	tool := r.tools[name]
-	r.mu.Unlock()
-	if tool != nil {
-		return tool
+	if tool := r.tools[name]; tool != nil {
+		r.mu.Unlock()
+		return tool, nil
 	}
+	if hit, ok := r.resolved[name]; ok {
+		r.mu.Unlock()
+		return hit.tool, hit.err
+	}
+	r.mu.Unlock()
 	if r.resolver == nil {
-		return nil
+		return nil, nil
 	}
 	tool, err := r.resolver.Resolve(ctx, name)
-	if err != nil || tool == nil {
-		return nil
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.tools[name] = tool
-	if specName := tool.Spec().Name; specName != "" {
-		r.tools[specName] = tool
+	r.resolved[name] = cachedLookup{tool: tool, err: err}
+	if err == nil && tool != nil {
+		r.tools[name] = tool
+		if specName := tool.Spec().Name; specName != "" {
+			r.tools[specName] = tool
+		}
 	}
-	return tool
+	return tool, err
 }
 
 func (r Runtime) executeSingle(ctx context.Context, call content.ToolUse) Result {
-	tool := r.resolveTool(ctx, call.Name)
+	tool, resolveErr := r.resolveTool(ctx, call.Name)
 	if tool == nil {
+		if feedback, ok := tools.IsResolveFeedback(resolveErr); ok && feedback.Message != "" {
+			return Result{
+				ToolResult: content.ToolResult{
+					ID:      call.ID,
+					Name:    call.Name,
+					Parts:   []content.Part{content.Text{Text: feedback.Message}},
+					IsError: true,
+				},
+				Err: resolveErr,
+			}
+		}
 		err := errors.New("tool not found: " + call.Name)
 		return Result{
 			ToolResult: content.ToolResult{ID: call.ID, Name: call.Name, Parts: []content.Part{content.Text{Text: "tool not found: " + call.Name}}, IsError: true},
@@ -127,6 +156,7 @@ func (r Runtime) executeSingle(ctx context.Context, call content.ToolUse) Result
 			if decision.Modified.Tool == nil || decision.Modified.Tool.Spec().Name != tool.Spec().Name {
 				return toolErrorResult(call, "policy modify changed tool", errors.New("policy modify changed tool"))
 			}
+			tool = decision.Modified.Tool
 			input = decision.Modified.Input
 		default:
 			return toolErrorResult(call, "unknown policy action: "+string(decision.Action), errors.New("unknown policy action: "+string(decision.Action)))
@@ -154,12 +184,12 @@ func (r Runtime) executeSingle(ctx context.Context, call content.ToolUse) Result
 		}
 	}
 
-	var parts []content.Part
-	if res != nil {
-		parts = res.Parts
+	if res == nil {
+		res = &tools.Result{}
 	}
 	return Result{
-		ToolResult: content.ToolResult{ID: call.ID, Name: call.Name, Parts: parts},
+		ToolResult: content.ToolResult{ID: call.ID, Name: call.Name, Parts: res.Parts},
+		State:      res.State,
 	}
 }
 

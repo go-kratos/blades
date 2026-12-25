@@ -46,7 +46,7 @@ func TestChatToolInputJSONRepairConfiguration(t *testing.T) {
 func TestToChatCompletionParamsAssistantRole(t *testing.T) {
 	t.Parallel()
 
-	provider := &chatModel{model: "gpt-test"}
+	provider := NewChat("gpt-test").(*chatModel)
 	req := &model.Request{
 		Messages: []*model.Message{
 			{Role: model.RoleUser, Parts: []content.Part{content.Text{Text: "hello"}}},
@@ -73,7 +73,7 @@ func TestToChatCompletionParamsAssistantRole(t *testing.T) {
 func TestToChatCompletionParamsPreservesToolMessageTextParts(t *testing.T) {
 	t.Parallel()
 
-	provider := &chatModel{model: "gpt-test"}
+	provider := NewChat("gpt-test").(*chatModel)
 	req := &model.Request{
 		Messages: []*model.Message{
 			{
@@ -608,9 +608,29 @@ data: [DONE]
 func TestGenerateRejectsNilRequest(t *testing.T) {
 	t.Parallel()
 
-	provider := &chatModel{model: "gpt-test"}
+	provider := NewChat("gpt-test").(*chatModel)
 	_, err := provider.Generate(context.Background(), nil)
 	if err == nil {
 		t.Fatal("Generate returned nil error")
+	}
+}
+
+func TestToAssistantMessageReplaysReasoningContent(t *testing.T) {
+	t.Parallel()
+
+	msg := toAssistantMessage([]content.Part{
+		content.Thinking{Text: "check github first"},
+		content.ToolUse{ID: "call_1", Name: "github____search", Input: json.RawMessage(`{"query":"269"}`)},
+	})
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal assistant message: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal assistant message: %v", err)
+	}
+	if got := decoded["reasoning_content"]; got != "check github first" {
+		t.Fatalf("reasoning_content = %v, want %q; raw=%s", got, "check github first", raw)
 	}
 }

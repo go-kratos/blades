@@ -10,21 +10,26 @@ import (
 	"github.com/go-kratos/blades/internal/convert"
 	"github.com/go-kratos/blades/internal/execute"
 	"github.com/go-kratos/blades/model"
+	"github.com/go-kratos/blades/plugin"
+	"github.com/go-kratos/blades/policy"
 	"github.com/go-kratos/blades/session"
-	"github.com/go-kratos/blades/skills"
 	"github.com/go-kratos/blades/tools"
 )
 
 type agentLoop struct {
 	agent *llmAgent
 
-	ctx          context.Context
-	output       chan<- event.Output
-	sess         session.Session
-	allTools     []tools.Tool
-	skillRuntime *skills.Runtime
-	disclosure   skills.Disclosure
-	inputs       *inputQueue
+	ctx         context.Context
+	output      chan<- event.Output
+	sess        session.Session
+	plugins     []plugin.Plugin
+	pluginTools []tools.Tool
+	resolver    tools.Resolver
+	hooks       []hook.Hook
+	policy      policy.Policy
+	allTools    []tools.Tool
+	turnPlan    plugin.TurnPlan
+	inputs      *inputQueue
 
 	turnNum int
 }
@@ -333,7 +338,7 @@ func (l *agentLoop) emitAssistantMessageEnd(resp *model.Response) {
 }
 
 func (l *agentLoop) beforeTurn(turn *hook.Turn) error {
-	for _, h := range l.agent.hooks {
+	for _, h := range l.hooks {
 		if err := h.BeforeTurn(l.ctx, turn); err != nil {
 			return err
 		}
@@ -355,7 +360,7 @@ func (l *agentLoop) endTurn(turn *hook.Turn, result turnState, err error) {
 		StopReason: model.StopReason(result.stopReason),
 		Usage:      &result.usage,
 	}
-	for _, h := range l.agent.hooks {
+	for _, h := range l.hooks {
 		_ = h.AfterTurn(l.ctx, turn, summary, err)
 	}
 }
@@ -366,7 +371,7 @@ func (l *agentLoop) runModelCall() (*model.Response, error) {
 		return nil, err
 	}
 
-	for _, h := range l.agent.hooks {
+	for _, h := range l.hooks {
 		if err := h.BeforeModel(l.ctx, req); err != nil {
 			return nil, err
 		}
@@ -374,13 +379,13 @@ func (l *agentLoop) runModelCall() (*model.Response, error) {
 
 	resp, err := l.streamModelCall(l.ctx, req)
 	if err != nil {
-		for _, h := range l.agent.hooks {
+		for _, h := range l.hooks {
 			_ = h.AfterModel(l.ctx, req, nil, err)
 		}
 		return nil, err
 	}
 
-	for _, h := range l.agent.hooks {
+	for _, h := range l.hooks {
 		if err := h.AfterModel(l.ctx, req, resp, nil); err != nil {
 			return nil, err
 		}
@@ -390,18 +395,27 @@ func (l *agentLoop) runModelCall() (*model.Response, error) {
 }
 
 func (l *agentLoop) buildRequest(ctx context.Context) (*model.Request, error) {
-	request, err := contextBuilder{
-		agent:    l.agent,
-		sess:     l.sess,
-		allTools: l.allTools,
-		skills:   l.skillRuntime,
-	}.Build(ctx)
+	builder := contextBuilder{
+		agent:       l.agent,
+		sess:        l.sess,
+		plugins:     l.plugins,
+		pluginTools: l.pluginTools,
+		resolver:    l.resolver,
+		allTools:    l.allTools,
+	}
+	allTools, err := builder.resolveAllTools(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if l.skillRuntime != nil {
-		l.disclosure = l.skillRuntime.DisclosureFromMessages(request.Messages)
+	l.allTools = allTools
+	builder.allTools = allTools
+	// Avoid invoking DynamicResolver.ListTurn twice in one turn: pass a builder
+	// whose allTools are already refreshed for this turn.
+	request, turnPlan, err := builder.buildTurn(ctx, allTools)
+	if err != nil {
+		return nil, err
 	}
+	l.turnPlan = turnPlan
 	return request, nil
 }
 
@@ -439,13 +453,7 @@ func (l *agentLoop) streamModelCall(ctx context.Context, req *model.Request) (*m
 }
 
 func (l *agentLoop) executeToolWave(calls []content.ToolUse) (*model.Message, event.Action, error) {
-	allTools := l.allTools
-	resolver := l.agent.resolver
-	if l.skillRuntime != nil {
-		allTools = l.disclosure.FilterTools(allTools)
-		resolver = l.disclosure.FilterResolver(resolver)
-	}
-	runtime := execute.NewRuntime(allTools, resolver, l.agent.policy)
+	runtime := execute.NewRuntime(l.turnPlan.Tools, l.turnPlan.Resolver, l.policy)
 	executableCalls, err := l.prepareToolCalls(runtime, calls)
 	if err != nil {
 		return nil, nil, err
@@ -470,7 +478,7 @@ func (l *agentLoop) prepareToolCalls(runtime execute.Runtime, calls []content.To
 			Tool:      runtime.Tool(l.ctx, call.Name),
 			Input:     call.Input,
 		}
-		for _, h := range l.agent.hooks {
+		for _, h := range l.hooks {
 			if err := h.BeforeTool(l.ctx, hookCall); err != nil {
 				return nil, err
 			}
@@ -496,11 +504,18 @@ func (l *agentLoop) runToolCalls(runtime execute.Runtime, calls []content.ToolUs
 	results := make([]execute.Result, len(calls))
 	done := make(chan toolWaveResult, len(calls))
 
-	for i, call := range calls {
+	for _, call := range calls {
 		l.output <- event.ToolStart{ID: call.ID, Name: call.Name, Input: call.Input}
-		go func(i int, call content.ToolUse) {
-			done <- toolWaveResult{index: i, result: runtime.Call(l.ctx, call)}
-		}(i, call)
+	}
+	lanes := execute.PlanWaveLanes(calls, func(name string) tools.Tool {
+		return runtime.Tool(l.ctx, name)
+	})
+	for _, lane := range lanes {
+		go func(lane []int) {
+			for _, idx := range lane {
+				done <- toolWaveResult{index: idx, result: runtime.Call(l.ctx, calls[idx])}
+			}
+		}(lane)
 	}
 
 	var firstErr error
@@ -527,7 +542,7 @@ func (l *agentLoop) finalizeToolResult(
 	call content.ToolUse,
 	execResult execute.Result,
 ) (execute.Result, error) {
-	result := &tools.Result{Parts: execResult.Parts}
+	result := &tools.Result{Parts: execResult.Parts, State: execResult.State}
 	hookCall := &hook.ToolCall{
 		ID:        call.ID,
 		AgentName: l.agent.name,
@@ -535,12 +550,13 @@ func (l *agentLoop) finalizeToolResult(
 		Tool:      runtime.Tool(l.ctx, call.Name),
 		Input:     call.Input,
 	}
-	for _, h := range l.agent.hooks {
+	for _, h := range l.hooks {
 		if err := h.AfterTool(l.ctx, hookCall, result, execResult.Err); err != nil {
 			return execute.Result{}, err
 		}
 	}
 	execResult.Parts = result.Parts
+	execResult.State = result.State
 	return execResult, nil
 }
 
@@ -550,6 +566,7 @@ func (l *agentLoop) emitToolEnd(result execute.Result) {
 		Name:    result.Name,
 		Parts:   result.Parts,
 		IsError: result.IsError,
+		State:   result.State,
 	}
 }
 

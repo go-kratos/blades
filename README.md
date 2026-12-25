@@ -23,6 +23,8 @@ The framework is designed for applications that need LLM agents as normal Go com
 
 ## Install
 
+Blades requires Go 1.26 or later.
+
 ```sh
 go get github.com/go-kratos/blades
 go get github.com/go-kratos/blades/contrib/openai
@@ -101,6 +103,8 @@ Some models return a completed assistant message containing only `content.Thinki
 | `event/` | User-facing input and output events for prompts, steering, aborts, streaming, tools, assistant response endings, turn endings, errors, and completion. |
 | `model/` | Provider-facing requests, messages, chunks, responses, usage, options, and the `model.Provider` interface. |
 | `tools/` | Tool specs, execution interface, resolver/filter helpers, and tool context. |
+| `plugin/` | Bundles prompts, tools, policies, hooks and turn planning. `plugin/activator` discloses instructions and tools on demand. |
+| `skills/` | Progressive loading of `SKILL.md` instructions, resources and related tools. |
 | `session/` | Append-only model message history and context helpers. |
 | `prompt/` | System prompt builders and ordered sections. |
 | `compact/` | Context compaction strategies and model-backed summarization. |
@@ -131,7 +135,7 @@ provider := openai.NewChat("gpt-5",
 )
 ```
 
-Tool concurrency is driven by model output. If a provider returns multiple `content.ToolUse` parts in one assistant message, the Agent loop executes that tool wave concurrently. To request at most one tool call per turn, configure the provider, for example `openai.WithParallelToolCalls(false)` or `anthropic.WithParallelToolCalls(false)`.
+The Agent runs calls from one assistant message concurrently by default. Wrap tools with `tools.Ordered(t)` to run ordered calls in source order within a scope, or `tools.SerializeBy(t, "path")` to serialize calls for the same path. These constraints apply within one wave. To request at most one call per turn, use `openai.WithParallelToolCalls(false)` or `anthropic.WithParallelToolCalls(false)`.
 
 Each turn corresponds to exactly one primary `Provider.Stream` call and its optional tool wave. Every response accepted by `AfterModel` emits a mandatory `event.AssistantMessageEnd` with normalized call-local usage. `AssistantMessageEnd.Usage` and `TurnEnd.Usage` use `model.Usage` directly, including provider-specific `Raw`. With tools, the order is all `ToolEnd` events, then `AssistantMessageEnd`, then `TurnEnd`; without tools, it is `AssistantMessageEnd`, then `TurnEnd`.
 
@@ -158,9 +162,36 @@ writer, _ := blades.NewAgent(
 _ = writer
 ```
 
+## Plugins
+
+Register a plugin directly with `blades.WithPlugins` to include its instructions and tools from the first turn. For on-demand discovery, wrap plugins in an [activator](./docs/design-plugin.md). Each target needs nonblank instructions, a tool, or a resolver.
+
+```go
+reports := plugin.New("reports",
+    plugin.WithDescription("Guidance for writing reports."),
+    plugin.WithInstruction("Lead with the main finding and cite the supporting evidence."),
+)
+files := plugin.New("files",
+    plugin.WithDescription("Read and update workspace files."),
+    plugin.WithTools(readFile, tools.SerializeBy(writeFile, "path")),
+)
+agent, err := blades.NewAgent("assistant",
+    blades.WithModel(provider),
+    blades.WithPlugins(activator.NewPlugin([]plugin.Plugin{reports, files})),
+)
+```
+
+The activator adds a catalog to the first user message in the request. Activating `reports` returns the instructions in the `activate_plugins` result with `"tools": []`, even with inline tools enabled. Activating `files` makes its tools callable on the next turn. If compaction removes an activation result, the model can activate that plugin again. Enforce permissions with `blades.WithPolicy`.
+
+For an application-specific activator, embed an [`activator.Engine`](./plugin/activator/engine.go) in a plugin with your own `Prompt` or `ContextInjector`. Construct it with `activator.NewEngine(targets, activator.WithName(name))` using the host plugin's name. Wrap the engines returned by `Compile`, `NewRun` and `Merge` in the same host type. The promoted `Tools` and `PlanTurn` methods supply the standard activation tool and visibility rules.
+
+For a custom tool schema, register `engine.TargetTools()` alongside your own activation tool. Bind `state := engine.Restore(turn.Messages)` to that tool during planning and use `state.Plan(ctx, turn.Tools, turn.Resolver)` for the same snapshot. Return the JSON encoding of `state.Activate(ctx, identifiers)`'s successful result under the configured activation tool name. Only a subsequent turn can restore that result.
+
+Feature gates default to off. Use `blades.WithFeatures` for plugin tool namespacing and session cache keys. Configure inline tool declarations and caching separately on the [OpenAI](./contrib/openai/README.md) or [Anthropic](./contrib/anthropic/README.md) provider.
+
 ## Skills
 
-Skills keep specialized instructions out of the always-on system prompt. The Agent receives only a compact catalog, then uses `load_skill` and `load_skill_resource` when a task actually needs the full instructions.
+Skills keep specialized instructions out of the always-on system prompt. The Agent receives a compact catalog, then uses `load_skill` and `load_skill_resource` when a task needs the full instructions. `blades.WithSkills(skillList...)` registers the default skills plugin.
 
 ```go
 skillList, err := skills.NewFromDir("./skills")

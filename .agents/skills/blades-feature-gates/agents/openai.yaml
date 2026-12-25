@@ -1,0 +1,3 @@
+interface:
+  display_name: "Blades Feature Gates"
+  short_description: "Choose and configure Blades gates for providers and models"

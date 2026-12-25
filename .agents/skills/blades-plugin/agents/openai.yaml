@@ -1,0 +1,3 @@
+interface:
+  display_name: "Blades Plugins"
+  short_description: "Design, build, and lazily activate Blades plugins"

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
+	"strings"
 
 	"github.com/go-kratos/blades/content"
 	"github.com/go-kratos/blades/jsonrepair"
@@ -20,6 +22,22 @@ import (
 )
 
 var ErrResponseRequestNil = errors.New("openai/response: request is nil")
+
+// ResponsesToolAnchoringMode controls how newly disclosed tools in model.ToolAnchors
+// are declared inline inside Responses API input items instead of mutating top-level tools[].
+type ResponsesToolAnchoringMode string
+
+const (
+	// ResponsesToolAnchoringOff disables inline tool anchoring and sends full Request.Tools at top level.
+	ResponsesToolAnchoringOff ResponsesToolAnchoringMode = "off"
+	// ResponsesToolAnchoringAdditionalTools declares anchored tools via developer additional_tools items.
+	ResponsesToolAnchoringAdditionalTools ResponsesToolAnchoringMode = "additional_tools"
+	// ResponsesToolAnchoringToolSearch declares anchored tools via synthetic client
+	// tool_search_call / tool_search_output items (with defer_loading: true).
+	ResponsesToolAnchoringToolSearch ResponsesToolAnchoringMode = "tool_search"
+	// ResponsesToolAnchoringToolsAdded appends schemas to function_call_output text.
+	ResponsesToolAnchoringToolsAdded ResponsesToolAnchoringMode = "tools_added"
+)
 
 type ResponsesConfig struct {
 	BaseURL            string
@@ -38,6 +56,11 @@ type ResponsesConfig struct {
 	// ToolInputJSONRepairer repairs malformed completed tool input before it is
 	// emitted. Nil disables repair.
 	ToolInputJSONRepairer jsonrepair.Repairer
+	// Features enables optional provider feature gates (all gates default to false).
+	Features map[string]bool
+	// ToolAnchoring configures inline tool anchoring mode for Responses API requests.
+	// When unset (""), enabling model.FeatureInlineTools defaults to ResponsesToolAnchoringAdditionalTools.
+	ToolAnchoring ResponsesToolAnchoringMode
 }
 
 // ResponsesOption configures an OpenAI Responses API model provider.
@@ -110,6 +133,38 @@ func WithResponsesPreviousResponseID(id string) ResponsesOption {
 	}
 }
 
+// WithResponsesFeatures configures feature gates on this Responses provider instance.
+// Supported gates: model.FeaturePromptCache, model.FeatureInlineTools.
+// When model.FeatureInlineTools is enabled and WithResponsesToolAnchoring is not set,
+// inline tool anchoring defaults to ResponsesToolAnchoringAdditionalTools.
+func WithResponsesFeatures(gates map[string]bool) ResponsesOption {
+	return func(c *ResponsesConfig) {
+		if len(gates) == 0 {
+			return
+		}
+		if c.Features == nil {
+			c.Features = make(map[string]bool, len(gates))
+		}
+		maps.Copy(c.Features, gates)
+	}
+}
+
+// WithResponsesToolAnchoring overrides the InlineTools gate for Responses API requests.
+//   - ResponsesToolAnchoringAdditionalTools: developer notice + additional_tools input items
+//   - ResponsesToolAnchoringToolSearch: synthetic client tool_search_call + tool_search_output items (defer_loading: true)
+//   - ResponsesToolAnchoringToolsAdded: <tools_added> text in function_call_output
+//   - ResponsesToolAnchoringOff: disables inline tool anchoring (sends full Request.Tools at top level)
+func WithResponsesToolAnchoring(mode ResponsesToolAnchoringMode) ResponsesOption {
+	return func(c *ResponsesConfig) {
+		c.ToolAnchoring = mode
+	}
+}
+
+var responsesFeatures = []model.FeatureSpec{
+	model.PromptCacheFeatureSpec,
+	model.InlineToolsFeatureSpec,
+}
+
 // NewResponses constructs an OpenAI Responses API provider. The API key is read
 // from the SDK default environment variables unless WithResponsesAPIKey is used.
 func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
@@ -125,17 +180,19 @@ func NewResponses(modelName string, opts ...ResponsesOption) model.Provider {
 		sdkOpts = append(sdkOpts, sdkoption.WithAPIKey(config.APIKey))
 	}
 	return &responseModel{
-		model:  modelName,
-		config: config,
-		client: openai.NewClient(sdkOpts...),
+		model:    modelName,
+		config:   config,
+		client:   openai.NewClient(sdkOpts...),
+		features: model.NewFeatures(config.Features, responsesFeatures...),
 	}
 }
 
 // responseModel implements model.Provider for OpenAI Responses API models.
 type responseModel struct {
-	model  string
-	config ResponsesConfig
-	client openai.Client
+	model    string
+	config   ResponsesConfig
+	client   openai.Client
+	features model.Features
 }
 
 var _ model.Provider = (*responseModel)(nil)
@@ -191,16 +248,44 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 	}
 }
 
+func (m *responseModel) resolveToolAnchoringMode() ResponsesToolAnchoringMode {
+	switch m.config.ToolAnchoring {
+	case ResponsesToolAnchoringOff:
+		return ""
+	case ResponsesToolAnchoringAdditionalTools, ResponsesToolAnchoringToolSearch, ResponsesToolAnchoringToolsAdded:
+		return m.config.ToolAnchoring
+	default:
+		if m.features.Enabled(model.FeatureInlineTools) {
+			return ResponsesToolAnchoringAdditionalTools
+		}
+		return ""
+	}
+}
+
 // toResponseParams converts a generic model request into Responses API params.
 func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.ResponseNewParams, error) {
 	if req == nil {
 		return responses.ResponseNewParams{}, ErrResponseRequestNil
 	}
-	toolParams, err := toResponseTools(req.Tools)
+	mergedOpts := model.MergeOptions(m.config.ModelOptions, req.Options)
+
+	toolSpecs := req.Tools
+	var (
+		byMsgIndex map[int][]model.ResolvedToolAnchor
+		notice     string
+	)
+	anchoringMode := m.resolveToolAnchoringMode()
+	if anchoringMode != "" {
+		anchorReq := *req
+		anchorReq.Options = mergedOpts
+		toolSpecs, byMsgIndex, notice = model.ResolveToolAnchors(&anchorReq)
+	}
+
+	toolParams, err := toResponseTools(toolSpecs)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
-	input, err := m.toResponseInput(req.Messages)
+	input, err := m.toResponseInputWithAnchors(req.Messages, byMsgIndex, notice, anchoringMode)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
@@ -231,7 +316,12 @@ func (m *responseModel) toResponseParams(_ bool, req *model.Request) (responses.
 	if len(m.config.ExtraFields) > 0 {
 		params.SetExtraFields(m.config.ExtraFields)
 	}
-	applyResponseOptions(&params, model.MergeOptions(m.config.ModelOptions, req.Options))
+	applyResponseOptions(&params, mergedOpts)
+	if m.features.Enabled(model.FeaturePromptCache) {
+		if key := cacheKeyFromOptions(mergedOpts); key != "" {
+			params.PromptCacheKey = param.NewOpt(key)
+		}
+	}
 	return params, nil
 }
 
@@ -274,12 +364,34 @@ func applyResponseOptions(params *responses.ResponseNewParams, opts []model.Opti
 }
 
 func (m *responseModel) toResponseInput(messages []*model.Message) (responses.ResponseInputParam, error) {
+	return m.toResponseInputWithAnchors(messages, nil, "", "")
+}
+
+func (m *responseModel) toResponseInputWithAnchors(
+	messages []*model.Message,
+	byMsgIndex map[int][]model.ResolvedToolAnchor,
+	notice string,
+	mode ResponsesToolAnchoringMode,
+) (responses.ResponseInputParam, error) {
 	input := make(responses.ResponseInputParam, 0, len(messages))
-	for _, msg := range messages {
+	var pendingAnchors []model.ResolvedToolAnchor
+
+	for idx, msg := range messages {
 		if msg == nil {
 			continue
 		}
-		items, err := m.toResponseInputItems(msg)
+		if anchors := byMsgIndex[idx]; len(anchors) > 0 {
+			pendingAnchors = append(pendingAnchors, anchors...)
+		}
+
+		batchContinues := msg.Role == model.RoleTool && nextNonNilMessageRole(messages, idx+1) == model.RoleTool
+		var flushAnchors []model.ResolvedToolAnchor
+		if len(pendingAnchors) > 0 && !batchContinues {
+			flushAnchors = pendingAnchors
+			pendingAnchors = nil
+		}
+
+		items, err := m.toResponseInputItemsWithAnchors(msg, flushAnchors, notice, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -288,7 +400,25 @@ func (m *responseModel) toResponseInput(messages []*model.Message) (responses.Re
 	return input, nil
 }
 
+func nextNonNilMessageRole(messages []*model.Message, start int) model.Role {
+	for i := start; i < len(messages); i++ {
+		if messages[i] != nil {
+			return messages[i].Role
+		}
+	}
+	return ""
+}
+
 func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.ResponseInputItemUnionParam, error) {
+	return m.toResponseInputItemsWithAnchors(msg, nil, "", "")
+}
+
+func (m *responseModel) toResponseInputItemsWithAnchors(
+	msg *model.Message,
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+	mode ResponsesToolAnchoringMode,
+) ([]responses.ResponseInputItemUnionParam, error) {
 	var items []responses.ResponseInputItemUnionParam
 	switch msg.Role {
 	case model.RoleAssistant:
@@ -306,13 +436,42 @@ func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.Re
 			}
 		}
 	case model.RoleTool:
+		var anchorByCallID map[string]model.ResolvedToolAnchor
+		if mode == ResponsesToolAnchoringToolsAdded && len(anchors) > 0 {
+			anchorByCallID = make(map[string]model.ResolvedToolAnchor, len(anchors))
+			for _, a := range anchors {
+				anchorByCallID[a.AfterToolCallID] = a
+			}
+		}
 		var userParts []content.Part
 		for _, part := range msg.Parts {
 			if result, ok := part.(content.ToolResult); ok {
-				items = append(items, responses.ResponseInputItemParamOfFunctionCallOutput(result.ID, textFromParts(result.Parts)))
+				outputText := textFromParts(result.Parts)
+				if anchor, anchored := anchorByCallID[result.ID]; anchored {
+					addedBlock, err := formatChatToolsAddedBlock(notice, anchor)
+					if err != nil {
+						return nil, err
+					}
+					outputText = model.AppendToolsAddedText(outputText, addedBlock)
+				}
+				items = append(items, responses.ResponseInputItemUnionParam{
+					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+						CallID: param.NewOpt(result.ID),
+						Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
+							OfString: param.NewOpt(outputText),
+						},
+					},
+				})
 				continue
 			}
 			userParts = append(userParts, part)
+		}
+		if len(anchors) > 0 && mode != "" && mode != ResponsesToolAnchoringOff && mode != ResponsesToolAnchoringToolsAdded {
+			inlineItems, err := buildResponseInlineToolItems(anchors, notice, mode)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, inlineItems...)
 		}
 		contentParts, err := m.toResponseInputContent(userParts)
 		if err != nil {
@@ -332,6 +491,95 @@ func (m *responseModel) toResponseInputItems(msg *model.Message) ([]responses.Re
 			items = append(items, responses.ResponseInputItemParamOfMessage(contentParts, responses.EasyInputMessageRoleUser))
 		}
 	}
+	return items, nil
+}
+
+type responseToolSearchArguments struct {
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
+}
+
+func buildResponseInlineToolItems(
+	anchors []model.ResolvedToolAnchor,
+	notice string,
+	mode ResponsesToolAnchoringMode,
+) ([]responses.ResponseInputItemUnionParam, error) {
+	if mode == ResponsesToolAnchoringToolSearch {
+		items := make([]responses.ResponseInputItemUnionParam, 0, len(anchors)*2)
+		for _, anchor := range anchors {
+			if len(anchor.Tools) == 0 {
+				continue
+			}
+			callID := buildToolSearchCallID(anchor.AfterToolCallID)
+			names := make([]string, 0, len(anchor.Tools))
+			deferredTools := make([]responses.ResponseToolSearchOutputItemParamToolUnion, 0, len(anchor.Tools))
+			for _, spec := range anchor.Tools {
+				names = append(names, spec.Name)
+				schema := map[string]any{}
+				if spec.InputSchema != nil {
+					schema = schemaToMap(spec.InputSchema)
+				}
+				fn := &responses.FunctionToolParam{
+					Name:         spec.Name,
+					Parameters:   schema,
+					Strict:       param.NewOpt(false),
+					DeferLoading: param.NewOpt(true),
+				}
+				if spec.Description != "" {
+					fn.Description = param.NewOpt(spec.Description)
+				}
+				deferredTools = append(deferredTools, responses.ResponseToolSearchOutputItemParamToolUnion{
+					OfFunction: fn,
+				})
+			}
+			items = append(items,
+				responses.ResponseInputItemUnionParam{
+					OfToolSearchCall: &responses.ResponseInputItemToolSearchCallParam{
+						CallID:    param.NewOpt(callID),
+						Execution: "client",
+						Status:    "completed",
+						Arguments: responseToolSearchArguments{
+							Query: strings.Join(names, " "),
+							Limit: len(anchor.Tools),
+						},
+					},
+				},
+				responses.ResponseInputItemUnionParam{
+					OfToolSearchOutput: &responses.ResponseToolSearchOutputItemParam{
+						CallID:    param.NewOpt(callID),
+						Execution: responses.ResponseToolSearchOutputItemParamExecutionClient,
+						Status:    responses.ResponseToolSearchOutputItemParamStatusCompleted,
+						Tools:     deferredTools,
+					},
+				},
+			)
+			if inst := strings.TrimSpace(anchor.Instructions); inst != "" {
+				items = append(items, responses.ResponseInputItemUnionParam{
+					OfMessage: &responses.EasyInputMessageParam{
+						Role:    responses.EasyInputMessageRoleDeveloper,
+						Content: responses.EasyInputMessageContentUnionParam{OfString: param.NewOpt(inst)},
+					},
+				})
+			}
+		}
+		return items, nil
+	}
+
+	specs, instructions := mergeAnchorToolsAndInstructions(anchors)
+	converted, err := toResponseTools(specs)
+	if err != nil {
+		return nil, err
+	}
+	var items []responses.ResponseInputItemUnionParam
+	if header := formatInlineNotice(notice, instructions...); header != "" {
+		items = append(items, responses.ResponseInputItemUnionParam{
+			OfMessage: &responses.EasyInputMessageParam{
+				Role:    responses.EasyInputMessageRoleDeveloper,
+				Content: responses.EasyInputMessageContentUnionParam{OfString: param.NewOpt(header)},
+			},
+		})
+	}
+	items = append(items, responses.ResponseInputItemParamOfAdditionalTools(converted))
 	return items, nil
 }
 
@@ -476,7 +724,7 @@ func responseOutputToParts(items []responses.ResponseOutputItemUnion, repairer j
 			if item.Name == "" {
 				continue
 			}
-			input, err := normalizeToolInputJSON([]byte(item.Arguments), repairer)
+			input, err := normalizeToolInputJSON([]byte(item.Arguments.OfString), repairer)
 			if err != nil {
 				return nil, fmt.Errorf("openai/response: invalid tool input JSON for tool %q (%s): %w", item.Name, item.CallID, err)
 			}
@@ -537,7 +785,7 @@ func responseStreamEventToChunk(event responses.ResponseStreamEventUnion, seenTo
 		if _, ok := seenToolCall[id]; ok {
 			return nil, nil
 		}
-		input, err := normalizeToolInputJSON([]byte(event.Item.Arguments), repairer)
+		input, err := normalizeToolInputJSON([]byte(event.Item.Arguments.OfString), repairer)
 		if err != nil {
 			return nil, fmt.Errorf("openai/response: invalid tool input JSON for tool %q (%s): %w", event.Item.Name, id, err)
 		}

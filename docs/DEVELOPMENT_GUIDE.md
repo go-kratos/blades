@@ -11,6 +11,18 @@
 - **渐进式复杂度**: 根据任务复杂度选择合适的开发流程
 - **知识积累**: 通过文档积累项目知识，降低上下文理解成本
 
+## 构建与测试
+
+使用 Go 1.26 或更高版本。在仓库根目录运行 `make build test`，逐个模块构建并执行 `go test -race ./...`。`tests/e2e` 默认通过本地 HTTP 服务检查 Agent 和 Provider 之间的请求格式。
+
+真实模型测试会调用外部服务并可能产生费用。仅设置 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` 不会启动这些测试。可在 `tests/e2e` 目录下选择 Provider，使用对应的 SDK 密钥运行。
+
+```sh
+BLADES_E2E_PROVIDER=openai-chat go test -count=1 -run '^TestLiveLLM_' ./...
+```
+
+`BLADES_E2E_PROVIDER` 支持 `openai-chat`、`openai-responses`、`anthropic`。也可用 `BLADES_E2E_API_KEY` 显式启用测试并覆盖 SDK 密钥，此时未选 Provider 则默认使用 `openai-chat`。可通过 `BLADES_E2E_BASE_URL`、`BLADES_E2E_MODEL`、`BLADES_E2E_FEATURES` 和 `BLADES_E2E_TOOL_ANCHORING` 指定服务地址、模型、特性开关与[内联工具模式](design-model-provider.md)。
+
 ## 开发范式分类
 
 ### 1. 简单任务 (Simple Task)
