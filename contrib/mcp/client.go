@@ -138,11 +138,14 @@ func (c *Client) ListTools(ctx context.Context) ([]*mcp.Tool, error) {
 			return nil, err
 		}
 	}
-	result, err := c.session.ListTools(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("mcp [%s] list_tools: %w", c.config.Name, err)
+	tools := make([]*mcp.Tool, 0)
+	for tool, err := range c.session.Tools(ctx, nil) {
+		if err != nil {
+			return nil, fmt.Errorf("mcp [%s] list_tools: %w", c.config.Name, err)
+		}
+		tools = append(tools, tool)
 	}
-	return result.Tools, nil
+	return tools, nil
 }
 
 // List implements the tools.Resolver interface.
