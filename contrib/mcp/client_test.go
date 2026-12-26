@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,49 @@ func TestSendingMiddlewareAddsCallMetadata(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("server did not receive tool call metadata")
+	}
+}
+
+func TestListToolsPagination(t *testing.T) {
+	t.Parallel()
+
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "test-server", Version: "v1"}, &sdkmcp.ServerOptions{PageSize: 1})
+	want := []string{"first", "second", "third"}
+	for _, name := range want {
+		sdkmcp.AddTool(server, &sdkmcp.Tool{Name: name}, func(
+			_ context.Context, _ *sdkmcp.CallToolRequest, input map[string]any,
+		) (*sdkmcp.CallToolResult, map[string]any, error) {
+			return nil, input, nil
+		})
+	}
+	httpServer := httptest.NewServer(sdkmcp.NewStreamableHTTPHandler(
+		func(*http.Request) *sdkmcp.Server { return server }, nil,
+	))
+	t.Cleanup(httpServer.Close)
+
+	client, err := NewClient(ClientConfig{
+		Name:      "test-client",
+		Transport: TransportHTTP,
+		Endpoint:  httpServer.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	tools, err := client.ListTools(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("ListTools returned %v, want %v", names, want)
+	}
+	if _, err := client.Resolve(t.Context(), "third"); err != nil {
+		t.Fatalf("resolve tool on last page: %v", err)
 	}
 }
 
