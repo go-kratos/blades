@@ -32,14 +32,9 @@ type TracingHook struct {
 	tracer trace.Tracer
 
 	mu     sync.Mutex
-	turns  map[turnKey]trace.Span
+	turns  map[*hook.Turn]trace.Span
 	models map[*model.Request]trace.Span
 	tools  map[toolKey]trace.Span
-}
-
-type turnKey struct {
-	agent string
-	turn  int
 }
 
 type toolKey struct {
@@ -68,7 +63,7 @@ func NewTracingHook(opts ...TraceOption) *TracingHook {
 	t := &TracingHook{
 		system: defaultSystem,
 		tracer: otel.GetTracerProvider().Tracer(traceScope),
-		turns:  make(map[turnKey]trace.Span),
+		turns:  make(map[*hook.Turn]trace.Span),
 		models: make(map[*model.Request]trace.Span),
 		tools:  make(map[toolKey]trace.Span),
 	}
@@ -90,7 +85,8 @@ func (t *TracingHook) BeforeTurn(ctx context.Context, turn *hook.Turn) error {
 		attribute.Int("blades.turn", turn.Turn),
 	)
 	t.mu.Lock()
-	t.turns[turnKey{agent: turn.AgentName, turn: turn.Turn}] = span
+	// Turn numbers restart on each run. The loop passes the same turn to both callbacks.
+	t.turns[turn] = span
 	t.mu.Unlock()
 	return nil
 }
@@ -99,7 +95,7 @@ func (t *TracingHook) AfterTurn(_ context.Context, turn *hook.Turn, summary *hoo
 	if turn == nil {
 		return nil
 	}
-	span := t.takeTurn(turnKey{agent: turn.AgentName, turn: turn.Turn})
+	span := t.takeTurn(turn)
 	if span == nil {
 		return nil
 	}
@@ -193,11 +189,11 @@ func (t *TracingHook) AfterTool(_ context.Context, call *hook.ToolCall, _ *tools
 	return nil
 }
 
-func (t *TracingHook) takeTurn(key turnKey) trace.Span {
+func (t *TracingHook) takeTurn(turn *hook.Turn) trace.Span {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	span := t.turns[key]
-	delete(t.turns, key)
+	span := t.turns[turn]
+	delete(t.turns, turn)
 	return span
 }
 
