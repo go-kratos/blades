@@ -15,7 +15,8 @@ type RoutingConfig struct {
 	Router      Router
 }
 
-// Router selects which sub-agent to delegate to.
+// Router selects which sub-agent to delegate to. Route must return a non-nil
+// Agent on success; a nil target with no error is reported as ErrRouteTargetRequired.
 type Router interface {
 	Route(ctx context.Context, input event.Input, agents []blades.Agent) (blades.Agent, error)
 }
@@ -66,6 +67,10 @@ func (a *routingAgent) run(ctx context.Context, input <-chan event.Input, output
 	target, err := a.cfg.Router.Route(ctx, firstInput, a.cfg.SubAgents)
 	if err != nil {
 		output <- event.Error{Err: err}
+		return
+	}
+	if target == nil {
+		output <- event.Error{Err: ErrRouteTargetRequired}
 		return
 	}
 
