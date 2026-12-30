@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -29,6 +30,41 @@ func TestConvertMessageToGenAI_AssistantRole(t *testing.T) {
 	}
 	if got, want := contents[1].Role, genai.RoleModel; got != want {
 		t.Fatalf("second role = %q, want %q", got, want)
+	}
+}
+
+func TestConvertMessageToGenAI_ToolResultsPreserveSteering(test *testing.T) {
+	test.Parallel()
+
+	image := content.DataPart{Bytes: []byte("image data"), MIME: "image/png"}
+	_, contents, err := convertMessageToGenAI(&model.Request{
+		Messages: []*model.Message{
+			{Role: model.RoleTool, Parts: []content.Part{
+				content.ToolResult{ID: "call_1", Name: "lookup", Parts: []content.Part{content.Text{Text: "found"}}},
+				content.Text{Text: "Compare with this image."},
+				image,
+			}},
+		},
+	})
+	if err != nil {
+		test.Fatalf("convertMessageToGenAI returned error: %v", err)
+	}
+	if len(contents) != 1 || contents[0].Role != genai.RoleUser {
+		test.Fatalf("contents = %v, want one user message", contents)
+	}
+	parts := contents[0].Parts
+	if len(parts) != 3 {
+		test.Fatalf("parts len = %d, want 3 (function response, steering text and image)", len(parts))
+	}
+	response := parts[0].FunctionResponse
+	if response == nil || response.ID != "call_1" || response.Name != "lookup" || response.Response["output"] != "found" {
+		test.Fatalf("unexpected function response: %+v", response)
+	}
+	if got := parts[1].Text; got != "Compare with this image." {
+		test.Fatalf("unexpected steering text: %q", got)
+	}
+	if data := parts[2].InlineData; data == nil || data.MIMEType != image.MIME || !bytes.Equal(data.Data, image.Bytes) {
+		test.Fatalf("unexpected steering image: %+v", data)
 	}
 }
 

@@ -83,9 +83,11 @@ func convertMessagePartsToGenAI(parts []content.Part) []*genai.Part {
 
 func convertToolResultsToGenAI(parts []content.Part) []*genai.Part {
 	res := make([]*genai.Part, 0, len(parts))
+	var userParts []content.Part
 	for _, part := range parts {
 		result, ok := part.(content.ToolResult)
 		if !ok {
+			userParts = append(userParts, part)
 			continue
 		}
 		response := map[string]any{}
@@ -106,7 +108,7 @@ func convertToolResultsToGenAI(parts []content.Part) []*genai.Part {
 			},
 		})
 	}
-	return res
+	return append(res, convertMessagePartsToGenAI(userParts)...)
 }
 
 func convertBladesToolsToGenAI(toolSpecs []tools.ToolSpec) ([]*genai.Tool, error) {
