@@ -467,6 +467,42 @@ func TestFullStackWireOpenAIChatActivatorAndInlineTools(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(toolMsgContent, "Always pass owner/repo in repo."))
 }
 
+func TestOpenAIResponsesTruncatedStreamDoesNotRunTool(t *testing.T) {
+	t.Parallel()
+
+	var requests, calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) > 1 {
+			writeOpenAIResponsesTextSSE(w, "done")
+			return
+		}
+		// The item is complete, but the stream closes before response.completed.
+		_, _ = fmt.Fprint(w, `data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}"}}`+"\n\n")
+	}))
+	defer srv.Close()
+
+	tool := e2eFuncTool{
+		name:   "lookup",
+		schema: &jsonschema.Schema{Type: "object"},
+		fn: func(context.Context, json.RawMessage) (*tools.Result, error) {
+			calls.Add(1)
+			return tools.TextResult("found"), nil
+		},
+	}
+	provider := openai.NewResponses("gpt-test",
+		openai.WithResponsesBaseURL(srv.URL),
+		openai.WithResponsesAPIKey("test-key"),
+	)
+	agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithTools(tool))
+	require.NoError(t, err)
+
+	_, err = runSinglePrompt(t.Context(), agent, "Look it up")
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Zero(t, calls.Load())
+	assert.Equal(t, int32(1), requests.Load())
+}
+
 func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 	t.Parallel()
 

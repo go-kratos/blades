@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"strings"
@@ -227,8 +228,12 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 		defer streaming.Close()
 
 		seenToolCall := make(map[string]struct{})
+		sawTerminal := false
 		for streaming.Next() {
 			event := streaming.Current()
+			if event.Type == "response.completed" || event.Type == "response.incomplete" {
+				sawTerminal = true
+			}
 			chunk, err := responseStreamEventToChunk(event, seenToolCall, m.config.ToolInputJSONRepairer)
 			if err != nil {
 				yield(nil, err)
@@ -244,6 +249,10 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 		if err := streaming.Err(); err != nil {
 			yield(nil, err)
 			return
+		}
+		// An output_item.done can finish a tool call before the response ends.
+		if !sawTerminal {
+			yield(nil, fmt.Errorf("openai/response: stream ended before a terminal event: %w", io.ErrUnexpectedEOF))
 		}
 	}
 }
