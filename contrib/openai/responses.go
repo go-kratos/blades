@@ -730,7 +730,7 @@ func responseOutputToParts(items []responses.ResponseOutputItemUnion, repairer j
 				}
 			}
 		case "function_call":
-			if item.Name == "" {
+			if item.Name == "" || !responseToolCallReady(item.Status) {
 				continue
 			}
 			input, err := normalizeToolInputJSON([]byte(item.Arguments.OfString), repairer)
@@ -781,7 +781,7 @@ func responseStreamEventToChunk(event responses.ResponseStreamEventUnion, seenTo
 		if event.Item.Type != "function_call" {
 			return nil, nil
 		}
-		if event.Item.Name == "" {
+		if event.Item.Name == "" || !responseToolCallReady(event.Item.Status) {
 			return nil, nil
 		}
 		id := event.Item.CallID
@@ -871,9 +871,14 @@ func mapResponseStopReason(status responses.ResponseStatus, details responses.Re
 	}
 }
 
+func responseToolCallReady(status string) bool {
+	// Some compatible providers omit status. An explicit status must confirm completion.
+	return status == "" || status == "completed"
+}
+
 func responseOutputHasToolUse(items []responses.ResponseOutputItemUnion) bool {
 	for _, item := range items {
-		if item.Type == "function_call" {
+		if item.Type == "function_call" && responseToolCallReady(item.Status) {
 			return true
 		}
 	}

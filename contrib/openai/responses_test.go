@@ -267,6 +267,39 @@ func TestResponseToModelResponseMapsIncompleteReasons(t *testing.T) {
 	}
 }
 
+func TestResponsesSkipUnfinishedFunctionCalls(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []string{"in_progress", "incomplete"} {
+		t.Run(status, func(t *testing.T) {
+			item := responses.ResponseOutputItemUnion{
+				Type: "function_call", Status: status, CallID: "call_1", Name: "lookup",
+				Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":`},
+			}
+			resp, err := responseToModelResponse(&responses.Response{
+				Status: responses.ResponseStatusIncomplete,
+				Output: []responses.ResponseOutputItemUnion{item},
+			}, nil)
+			if err != nil || len(resp.Message.Parts) != 0 || resp.StopReason != model.StopEnd {
+				t.Fatalf("got (%v, %v), want no tool use", resp, err)
+			}
+
+			seen := make(map[string]struct{})
+			event := responses.ResponseStreamEventUnion{Type: "response.output_item.done", Item: item}
+			chunk, err := responseStreamEventToChunk(event, seen, nil)
+			if err != nil || chunk != nil || len(seen) != 0 {
+				t.Fatalf("got (%v, %v, %v), want no tool chunk or recorded call", chunk, err, seen)
+			}
+			event.Item.Status = "completed"
+			event.Item.Arguments.OfString = `{"q":"blades"}`
+			chunk, err = responseStreamEventToChunk(event, seen, nil)
+			if err != nil || chunk == nil || chunk.StopReason != model.StopToolUse {
+				t.Fatalf("got (%v, %v), want completed tool call", chunk, err)
+			}
+		})
+	}
+}
+
 func TestResponseToModelResponseReturnsFailedStatusError(t *testing.T) {
 	t.Parallel()
 
