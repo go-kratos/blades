@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -264,6 +267,39 @@ func TestResponseToModelResponseMapsIncompleteReasons(t *testing.T) {
 	}
 }
 
+func TestResponsesSkipUnfinishedFunctionCalls(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []string{"in_progress", "incomplete"} {
+		t.Run(status, func(t *testing.T) {
+			item := responses.ResponseOutputItemUnion{
+				Type: "function_call", Status: status, CallID: "call_1", Name: "lookup",
+				Arguments: responses.ResponseOutputItemUnionArguments{OfString: `{"q":`},
+			}
+			resp, err := responseToModelResponse(&responses.Response{
+				Status: responses.ResponseStatusIncomplete,
+				Output: []responses.ResponseOutputItemUnion{item},
+			}, nil)
+			if err != nil || len(resp.Message.Parts) != 0 || resp.StopReason != model.StopEnd {
+				t.Fatalf("got (%v, %v), want no tool use", resp, err)
+			}
+
+			seen := make(map[string]struct{})
+			event := responses.ResponseStreamEventUnion{Type: "response.output_item.done", Item: item}
+			chunk, err := responseStreamEventToChunk(event, seen, nil)
+			if err != nil || chunk != nil || len(seen) != 0 {
+				t.Fatalf("got (%v, %v, %v), want no tool chunk or recorded call", chunk, err, seen)
+			}
+			event.Item.Status = "completed"
+			event.Item.Arguments.OfString = `{"q":"blades"}`
+			chunk, err = responseStreamEventToChunk(event, seen, nil)
+			if err != nil || chunk == nil || chunk.StopReason != model.StopToolUse {
+				t.Fatalf("got (%v, %v), want completed tool call", chunk, err)
+			}
+		})
+	}
+}
+
 func TestResponseToModelResponseReturnsFailedStatusError(t *testing.T) {
 	t.Parallel()
 
@@ -277,6 +313,42 @@ func TestResponseToModelResponseReturnsFailedStatusError(t *testing.T) {
 	if !strings.Contains(err.Error(), "model failed") {
 		t.Fatalf("error = %v, want model failure message", err)
 	}
+}
+
+func TestResponsesStreamTermination(t *testing.T) {
+	t.Parallel()
+
+	stream := func(t *testing.T, events ...string) (*model.Response, error) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, event := range events {
+				_, _ = io.WriteString(w, "data: "+event+"\n\n")
+			}
+		}))
+		defer srv.Close()
+		provider := NewResponses("gpt-test", WithResponsesBaseURL(srv.URL), WithResponsesAPIKey("test-key"))
+		return model.Collect(provider.Stream(t.Context(), &model.Request{}))
+	}
+
+	t.Run("done marker without a terminal event", func(t *testing.T) {
+		resp, err := stream(t, `{"type":"response.output_text.delta","delta":"partial"}`, "[DONE]")
+		if resp != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("got (%v, %v), want (nil, unexpected EOF)", resp, err)
+		}
+	})
+	t.Run("explicit incomplete response", func(t *testing.T) {
+		resp, err := stream(t, `{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`)
+		if err != nil || resp.StopReason != model.StopMaxTokens {
+			t.Fatalf("got (%v, %v), want max tokens", resp, err)
+		}
+	})
+	t.Run("stream error", func(t *testing.T) {
+		_, err := stream(t, `{"error":{"message":"upstream failure"}}`)
+		if err == nil || !strings.Contains(err.Error(), "upstream failure") {
+			t.Fatalf("got %v, want upstream failure", err)
+		}
+	})
 }
 
 func TestResponseStreamEventToChunk(t *testing.T) {

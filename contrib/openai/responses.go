@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"strings"
@@ -227,8 +228,12 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 		defer streaming.Close()
 
 		seenToolCall := make(map[string]struct{})
+		sawTerminal := false
 		for streaming.Next() {
 			event := streaming.Current()
+			if event.Type == "response.completed" || event.Type == "response.incomplete" {
+				sawTerminal = true
+			}
 			chunk, err := responseStreamEventToChunk(event, seenToolCall, m.config.ToolInputJSONRepairer)
 			if err != nil {
 				yield(nil, err)
@@ -244,6 +249,10 @@ func (m *responseModel) Stream(ctx context.Context, req *model.Request) iter.Seq
 		if err := streaming.Err(); err != nil {
 			yield(nil, err)
 			return
+		}
+		// An output_item.done can finish a tool call before the response ends.
+		if !sawTerminal {
+			yield(nil, fmt.Errorf("openai/response: stream ended before a terminal event: %w", io.ErrUnexpectedEOF))
 		}
 	}
 }
@@ -721,7 +730,7 @@ func responseOutputToParts(items []responses.ResponseOutputItemUnion, repairer j
 				}
 			}
 		case "function_call":
-			if item.Name == "" {
+			if item.Name == "" || !responseToolCallReady(item.Status) {
 				continue
 			}
 			input, err := normalizeToolInputJSON([]byte(item.Arguments.OfString), repairer)
@@ -772,7 +781,7 @@ func responseStreamEventToChunk(event responses.ResponseStreamEventUnion, seenTo
 		if event.Item.Type != "function_call" {
 			return nil, nil
 		}
-		if event.Item.Name == "" {
+		if event.Item.Name == "" || !responseToolCallReady(event.Item.Status) {
 			return nil, nil
 		}
 		id := event.Item.CallID
@@ -862,9 +871,14 @@ func mapResponseStopReason(status responses.ResponseStatus, details responses.Re
 	}
 }
 
+func responseToolCallReady(status string) bool {
+	// Some compatible providers omit status. An explicit status must confirm completion.
+	return status == "" || status == "completed"
+}
+
 func responseOutputHasToolUse(items []responses.ResponseOutputItemUnion) bool {
 	for _, item := range items {
-		if item.Type == "function_call" {
+		if item.Type == "function_call" && responseToolCallReady(item.Status) {
 			return true
 		}
 	}

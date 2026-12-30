@@ -467,6 +467,57 @@ func TestFullStackWireOpenAIChatActivatorAndInlineTools(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(toolMsgContent, "Always pass owner/repo in repo."))
 }
 
+func TestOpenAIResponsesUnfinishedCallsDoNotRunTools(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing response terminal event", func(t *testing.T) {
+		testUnfinishedResponse(t, io.ErrUnexpectedEOF,
+			`{"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","status":"completed","arguments":"{}"}}`)
+	})
+	t.Run("explicitly incomplete tool call", func(t *testing.T) {
+		testUnfinishedResponse(t, nil,
+			`{"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","status":"incomplete","arguments":"{}"}}`,
+			`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`)
+	})
+}
+
+func testUnfinishedResponse(t *testing.T, wantErr error, events ...string) {
+	t.Helper()
+
+	var requests, calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) > 1 {
+			writeOpenAIResponsesTextSSE(w, "done")
+			return
+		}
+		for _, event := range events {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", event)
+		}
+	}))
+	defer srv.Close()
+
+	tool := e2eFuncTool{
+		name:   "lookup",
+		schema: &jsonschema.Schema{Type: "object"},
+		fn: func(context.Context, json.RawMessage) (*tools.Result, error) {
+			calls.Add(1)
+			return tools.TextResult("found"), nil
+		},
+	}
+	provider := openai.NewResponses("gpt-test",
+		openai.WithResponsesBaseURL(srv.URL),
+		openai.WithResponsesAPIKey("test-key"),
+	)
+	agent, err := blades.NewAgent("assistant", blades.WithModel(provider), blades.WithTools(tool))
+	require.NoError(t, err)
+
+	_, err = runSinglePrompt(t.Context(), agent, "Look it up")
+	assert.ErrorIs(t, err, wantErr)
+	assert.Zero(t, calls.Load())
+	assert.Equal(t, int32(1), requests.Load())
+}
+
 func TestFullStackWireOpenAIResponsesAnchoringModes(t *testing.T) {
 	t.Parallel()
 
