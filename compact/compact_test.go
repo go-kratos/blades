@@ -87,6 +87,50 @@ func TestWindowUsesRequestTokenCounter(t *testing.T) {
 	assert.Equal(t, "three", content.TextFromParts(view[0].Parts))
 }
 
+func TestWindowTokenBudgetAfterMessageLimit(t *testing.T) {
+	t.Parallel()
+	msgs := []*model.Message{
+		textMessage(model.RoleUser, "old"),
+		toolUseMessage("call-1"),
+		toolResultMessage("call-1", "first"),
+		textMessage(model.RoleAssistant, "middle"),
+		toolUseMessage("call-2"),
+		toolResultMessage("call-2", "last"),
+	}
+	var sizes []int
+	counter := model.TokenCounterFunc(func(_ context.Context, req *model.Request) (model.TokenCount, error) {
+		sizes = append(sizes, len(req.Messages))
+		return model.TokenCount{Messages: int64(len(req.Messages))}, nil
+	})
+
+	view, err := NewWindow(WithMaxMessages(5), WithMaxTokens(1)).Compact(context.Background(), Request{
+		Messages: msgs, TokenCounter: counter,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []int{5, 3, 2}, sizes)
+	assert.Equal(t, msgs[4:], view)
+}
+
+func BenchmarkWindowTokenTrimming(b *testing.B) {
+	msgs := make([]*model.Message, 0, 512)
+	for i := 0; i < 256; i++ {
+		id := fmt.Sprint(i)
+		msgs = append(msgs, toolUseMessage(id), toolResultMessage(id, "result"))
+	}
+	// Isolate the cost of maintaining the window from tokenization.
+	counter := model.TokenCounterFunc(func(_ context.Context, req *model.Request) (model.TokenCount, error) {
+		return model.TokenCount{Messages: int64(len(req.Messages))}, nil
+	})
+	req := Request{Messages: msgs, TokenCounter: counter}
+	window := NewWindow(WithMaxMessages(0), WithMaxTokens(32))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := window.Compact(b.Context(), req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestBlockSummarizeBuildsSummaryAndKeepsRecentMessages(t *testing.T) {
 	msgs := []*model.Message{
 		textMessage(model.RoleUser, "u1"),

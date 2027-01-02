@@ -54,6 +54,12 @@ func (w *windowCompactor) Compact(ctx context.Context, req Request) ([]*model.Me
 		result = msgs[start:]
 	}
 	if w.maxTokens > 0 {
+		// Each trim removes whole groups, so the original boundaries stay valid.
+		// Skip the prefix already removed by the message limit.
+		start := len(msgs) - len(result)
+		for groups[0].start < start {
+			groups = groups[1:]
+		}
 		for {
 			tokens, err := countMessagesTokens(ctx, req.TokenCounter, result)
 			if err != nil {
@@ -62,14 +68,11 @@ func (w *windowCompactor) Compact(ctx context.Context, req Request) ([]*model.Me
 			if tokens <= w.maxTokens {
 				break
 			}
-			resultGroups, err := messageGroups(result)
-			if err != nil {
-				return nil, err
-			}
-			if len(resultGroups) <= 1 {
+			if len(groups) <= 1 {
 				break
 			}
-			result = result[resultGroups[1].start:]
+			groups = groups[1:]
+			result = msgs[groups[0].start:]
 		}
 	}
 	return result, nil
